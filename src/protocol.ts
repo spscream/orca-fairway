@@ -16,7 +16,7 @@ declare module 'orca' {
     'fairway.history': { output: { json: string; exportJson?: string } }
     'fairway.config': { input: { config: string }; output: Status }
     'fairway.key': { input: { key: string }; output: { present: boolean } }
-    'fairway.plan': { input: { id: string; target: WorkspaceTarget; task: string; agent: Agent }; output: Plan }
+    'fairway.plan': { input: { id: string; target: WorkspaceTarget; task: string; agent: Agent | 'auto' }; output: Plan }
     'fairway.cancel': { input: { id: string }; output: { cancelled: true } }
     'fairway.launch': { input: { id: string; target: WorkspaceTarget; task: string }; output: Plan }
     'fairway.bridge': { input: { enabled: boolean }; output: { path: string | null } }

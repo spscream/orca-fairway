@@ -1,5 +1,9 @@
 import type { Message } from './en.ts'
 export default {
+  "Profile template": "프로필 템플릿",
+  "Select a profile template": "프로필 템플릿 선택",
+  "Add template": "템플릿 추가",
+  "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode는 정확한 opencode-go/model ID가 필요하며 모델의 기본 추론 강도를 사용합니다.",
   "Text is too long.": "텍스트가 너무 깁니다.",
   "Wrong number of items.": "항목 수가 잘못되었습니다.",
   "The file or required field is missing.": "파일 또는 필수 필드가 없습니다.",
@@ -28,7 +32,7 @@ export default {
   "JEV usage": "JEV 사용량",
   "Unable to load status.": "상태를 불러오지 못했습니다.",
   "Finish the active plan or confirm its executor has ended before starting another plan.": "다른 계획을 시작하기 전에 활성 계획을 완료하거나 실행 종료를 확인하세요.",
-  "Update standard and deep to Codex 6.2": "standard 및 deep을 Codex 6.2로 업데이트",
+  "Update built-in profiles to Codex 6.2": "기본 프로필을 Codex 6.2로 업데이트",
   "The prepared executor prompt exceeds 65536 UTF-8 bytes.": "준비된 실행자 지시가 UTF-8 기준 65536바이트를 초과합니다.",
   "Read executor report": "실행자 보고서 읽기",
   "Executor report": "실행자 보고서",

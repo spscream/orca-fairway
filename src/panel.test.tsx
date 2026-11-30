@@ -519,8 +519,9 @@ test('an accepted legacy audit no longer displays a stale failed-check warning o
   } finally { await view.unmount() }
 })
 
-test('Codex 6.2 upgrade changes only the exact legacy standard and deep profiles after Save', async () => {
+test('Codex 6.2 upgrade changes only the exact legacy built-in profiles after Save', async () => {
   const config = structuredClone(DEFAULT_CONFIG)
+  config.profiles[0]!.model = 'gpt-6-luna'
   config.profiles[1]!.model = 'gpt-6.1-sol'
   config.profiles[2]!.model = 'gpt-6-astra'
   config.profiles.push({ ...config.profiles[1]!, id: 'custom' })
@@ -529,7 +530,7 @@ test('Codex 6.2 upgrade changes only the exact legacy standard and deep profiles
     'fairway.status': () => ({ ...status(), config }),
     'fairway.config': input => {
       const saved = validateConfig(JSON.parse(input.config))
-      assert.deepEqual(saved.profiles, [config.profiles[0], { ...config.profiles[1], model: 'gpt-6.2-sol' }, { ...config.profiles[2], model: 'gpt-6.2-astra' }, config.profiles[3]])
+      assert.deepEqual(saved.profiles, [{ ...config.profiles[0], model: 'gpt-6.2-sol' }, { ...config.profiles[1], model: 'gpt-6.2-sol' }, { ...config.profiles[2], model: 'gpt-6.2-astra' }, config.profiles[3]])
       assert.equal(saved.fallback, config.fallback)
       saves++
       return { ...status(), config: saved }
@@ -538,10 +539,11 @@ test('Codex 6.2 upgrade changes only the exact legacy standard and deep profiles
   } })
   const view = await mount(panel, { host, persisted: { plugin: { tab: 'settings' } } })
   try {
-    await view.press({ text: 'Update standard and deep to Codex 6.2' })
+    await view.press({ text: 'Update built-in profiles to Codex 6.2' })
     assert.equal(saves, 0)
     await view.press({ text: 'Save settings' })
     assert.equal(saves, 1)
+    assert.equal(view.find({ text: 'Update built-in profiles to Codex 6.2' }), null)
     assert.equal(launches, 0)
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
@@ -668,5 +670,30 @@ test('a rejected executor report explains the field, byte limit, file and recove
     assert.ok(page.includes('/synthetic-private/result.json'))
     assert.ok(page.includes('Ask the same executor to fix the report'))
     assert.ok(view.find({ text: 'Continue automatically' }))
+  } finally { await view.unmount() }
+})
+
+test('profile templates become editable routing candidates only after saving', async () => {
+  let saves = 0
+  const host = mockHost({ requests: {
+    'fairway.status': () => status(),
+    'fairway.config': input => {
+      const config = validateConfig(JSON.parse(input.config))
+      assert.deepEqual(config.profiles.slice(0, 3), DEFAULT_CONFIG.profiles)
+      const added = config.profiles.at(-1)!
+      assert.deepEqual([added.id, added.agent, added.model, added.effort], ['go-routine', 'opencode', 'opencode-go/glm-5.3-flash', null])
+      saves++
+      return { ...status(), config }
+    },
+  } })
+  const view = await mount(panel, { host, persisted: { plugin: { tab: 'settings' } } })
+  try {
+    await view.select({ label: 'Profile template' }, 'go-routine')
+    await view.press({ text: 'Add template' })
+    assert.equal(saves, 0)
+    assert.equal(view.find({ label: 'Profile effort' }), null)
+    await view.press({ text: 'Save settings' })
+    assert.equal(saves, 1)
+    assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })

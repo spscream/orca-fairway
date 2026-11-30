@@ -5,7 +5,7 @@ import { parseJson } from './json.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { DEFAULT_CONFIG, record, requireThat, RouterError, validateConfig, validateProfile, validateTask, validateCoordinatorPrompt, validateWorkflowPrompt } from './config.ts'
 import { httpTransport, makeRequest, METADATA_URL, DECISIONS_URL, RESERVATION_MICROUSD, validatePrice, validateAnswer } from './jev.ts'
-import type { Agent, Config, Ledger, Plan, Runtime, Store, Transport, Workspace } from './types.ts'
+import { AGENT_IDS, supportedAgent, type Agent, type Config, type Ledger, type Plan, type Runtime, type Store, type Transport, type Workspace } from './types.ts'
 import { savedPlan, savedId as validPlanId } from './saved-plan.ts'
 import { DIAGNOSTIC_HISTORY_LIMIT, diagnosticEvent, diagnosticHistory, type DiagnosticEvent } from './diagnostics.ts'
 export const digest = (x: unknown): string => createHash('sha256').update(JSON.stringify(x)).digest('hex')
@@ -94,7 +94,7 @@ export class Engine {
   async plan(task: string, agent: Agent | 'auto', workspace: Workspace, requestId: string = randomUUID(), externalSignal?: AbortSignal,
     options: { routingTask?: string; allowedAgents?: Agent[]; profileId?: string; coordinator?: boolean; workflow?: boolean } = {}): Promise<Plan> {
     requireThat(!options.workflow || (!options.coordinator && options.profileId === undefined && options.routingTask !== undefined && options.allowedAgents !== undefined && agent === 'auto'), 'invalid_workflow_plan')
-    if (options.workflow) requireThat(Array.isArray(options.allowedAgents) && options.allowedAgents.length >= 1 && options.allowedAgents.length <= 3 && new Set(options.allowedAgents).size === options.allowedAgents.length && options.allowedAgents.every(a => ['codex', 'pi', 'cursor'].includes(a)), 'invalid_workflow_plan')
+    if (options.workflow) requireThat(Array.isArray(options.allowedAgents) && options.allowedAgents.length >= 1 && options.allowedAgents.length <= AGENT_IDS.length && new Set(options.allowedAgents).size === options.allowedAgents.length && options.allowedAgents.every(supportedAgent), 'invalid_workflow_plan')
     requireThat(!options.coordinator || (agent === 'auto' && options.allowedAgents === undefined && ((options.profileId !== undefined) !== (options.routingTask !== undefined))), 'invalid_coordinator_plan')
     if (options.coordinator) validateCoordinatorPrompt(task); else if (options.workflow) validateWorkflowPrompt(task); else validateTask(task)
     if (options.routingTask !== undefined) validateTask(options.routingTask, ROUTING_BRIEF_BYTES)
@@ -140,7 +140,7 @@ export class Engine {
         reason = signal.aborted ? (signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled') : error instanceof RouterError ? error.code : 'decision_unavailable'
       }
       // A changed configuration or an aborted request can never produce an executable late result.
-      const evidence = await this.runtime.verify(profile).catch(() => ({ verified: false, source: 'verification_unavailable' }))
+      const evidence = await this.runtime.verify(profile, workspace).catch(() => ({ verified: false, source: 'verification_unavailable' }))
       const changed = digest(await this.config()) !== digest(c) || keyRevision !== await this.keyRevision() || keyGeneration !== this.keyGeneration
       const cancelled = controller.signal.aborted || externalSignal?.aborted || changed
       const plan: Plan = {
@@ -174,7 +174,7 @@ export class Engine {
     requireThat(config.profiles.some(profile => digest(profile) === digest(plan.profile)), 'profile_changed')
     requireThat(plan.state === 'shadow' && plan.expiresAt > Date.now(), 'plan_not_launchable')
     requireThat(await this.isCurrent(plan, config) && plan.taskHash === digest(task) && plan.workspaceHash === digest(workspace), 'plan_changed')
-    requireThat(plan.reason !== 'cancelled' && plan.evidence.verified && (await this.runtime.verify(plan.profile)).verified, 'profile_unverified')
+    requireThat(plan.reason !== 'cancelled' && plan.evidence.verified && (await this.runtime.verify(plan.profile, workspace)).verified, 'profile_unverified')
     await this.serial(async () => {
       const latest = await this.config()
       requireThat(latest.execution && await this.isCurrent(plan, latest), 'plan_changed')

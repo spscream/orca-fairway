@@ -1,5 +1,9 @@
 import type { Message } from './en.ts'
 export default {
+  "Profile template": "Plantilla de perfil",
+  "Select a profile template": "Seleccionar una plantilla de perfil",
+  "Add template": "Añadir plantilla",
+  "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode requiere un ID exacto opencode-go/model y usa el esfuerzo predeterminado del modelo.",
   "Text is too long.": "El texto es demasiado largo.",
   "Wrong number of items.": "El número de elementos es incorrecto.",
   "The file or required field is missing.": "Falta el archivo o un campo obligatorio.",
@@ -28,7 +32,7 @@ export default {
   "JEV usage": "Uso de JEV",
   "Unable to load status.": "No se pudo cargar el estado.",
   "Finish the active plan or confirm its executor has ended before starting another plan.": "Termina el plan activo o confirma que su ejecutor ha terminado antes de iniciar otro plan.",
-  "Update standard and deep to Codex 6.2": "Actualizar standard y deep a Codex 6.2",
+  "Update built-in profiles to Codex 6.2": "Actualizar los perfiles integrados a Codex 6.2",
   "The prepared executor prompt exceeds 65536 UTF-8 bytes.": "La instrucción preparada para el ejecutor supera los 65536 bytes UTF-8.",
   "Read executor report": "Leer informe del ejecutor",
   "Executor report": "Informe del ejecutor",

@@ -11,7 +11,7 @@ Use this mode when an ambiguous task or documentation reference needs analysis b
 5. Click **Read coordinator analysis**. This remains available when an earlier launch was marked `dispatch_unknown`; do not relaunch a coordinator already visible in Orca. Review conclusions, assumptions, sources, instructions, acceptance criteria, and routing briefs. Reading sources is reported by the coordinator, not technically proven by Fairway.
 6. Resolve questions and unavailable sources in the coordinator chat and request an updated file. Approval is blocked until they are resolved. All HTTP(S) links from the task must appear in the source list.
 7. For automatic execution, click **Run plan automatically** after reviewing the analysis; see [automatic execution](automatic.md). For manual execution, expand **Manual controls** and click **Approve analysis and workflow**. The accepted content is immutable; revisions require a new workflow. Up to 8 unique steps with an acyclic dependency graph are allowed.
-8. For a ready step, click **Select agent**. JEV chooses among allowed Codex, Pi, and Cursor profiles eligible for that step. It receives only the displayed `routingBrief`, up to 800 bytes, plus profile cards. Offline mode uses an eligible fallback.
+8. For a ready step, click **Select agent**. JEV chooses among the configured Codex, Cursor, OpenCode Go, and Pi profiles allowed for that step. It receives only the displayed `routingBrief`, up to 800 bytes, plus profile cards. Offline mode uses an eligible fallback.
 9. Review the pair and click **Launch subtask**. The executor receives local context, acceptance criteria, and accepted summaries of dependencies. A workflow permits only one dispatched step awaiting review or an automatic completion check.
 10. Inspect the work in Orca, enter a review of up to 160 UTF-8 bytes, then click **Accept result**. This is your attestation after checking, not automated quality verification. Dependent steps unlock.
 
@@ -46,4 +46,4 @@ Analysis limits are stated in the coordinator prompt. Failed reads show only fie
 | Steps | 1–8, unique ASCII IDs, acyclic dependencies |
 | Step ID / title | 40 / 160 bytes |
 | Instructions / acceptance / context / routing brief | 1200 / 400 / 600 / 800 bytes |
-| Dependencies / allowed agents | 7 unique step IDs / 1–3 unique supported agents |
+| Dependencies / allowed agents | 7 unique step IDs / 1–4 unique supported agents |

@@ -1,5 +1,9 @@
 import type { Message } from './en.ts'
 export default {
+  "Profile template": "配置模板",
+  "Select a profile template": "选择配置模板",
+  "Add template": "添加模板",
+  "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode 需要准确的 opencode-go/model ID，并使用模型的默认推理强度。",
   "Text is too long.": "文本过长。",
   "Wrong number of items.": "项目数量不正确。",
   "The file or required field is missing.": "文件或必填字段缺失。",
@@ -28,7 +32,7 @@ export default {
   "JEV usage": "JEV 用量",
   "Unable to load status.": "无法加载状态。",
   "Finish the active plan or confirm its executor has ended before starting another plan.": "启动其他计划前，请完成当前计划或确认其执行者已结束。",
-  "Update standard and deep to Codex 6.2": "将 standard 和 deep 更新到 Codex 6.2",
+  "Update built-in profiles to Codex 6.2": "将内置配置更新到 Codex 6.2",
   "The prepared executor prompt exceeds 65536 UTF-8 bytes.": "准备的执行者指令超过 65536 个 UTF-8 字节。",
   "Read executor report": "读取执行者报告",
   "Executor report": "执行者报告",

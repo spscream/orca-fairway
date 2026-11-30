@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- Update all built-in Codex profiles to GPT-6.2 and extend the opt-in migration for saved defaults.
+- Add seven editable templates for task-specific routing across Codex, Cursor, OpenCode Go, and Pi.
+- Allow JEV to choose among configured agents on the Task tab. Workflow routing respects the step's agent allowlist.
+- Dispatch exact OpenCode Go models through Orca after checking the workspace's OpenCode catalog. OpenCode uses its own default effort.
+
 ## 0.9.2
 
 - Display the target workspace on the Task and Workflow tabs. Reject stale requests and use an exact Orca workspace selector for dispatch.

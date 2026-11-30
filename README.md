@@ -2,7 +2,7 @@
 
 <img src="assets/fairway-icon.png" width="96" height="96" alt="Fairway open-frame buoy icon">
 
-An Orca plugin that uses JEV to select an allowlisted **agent + model + effort** profile, then explicitly dispatches the task through Orca. Supports Codex, Pi, and Cursor Agent without changing Orca itself.
+An Orca plugin that uses JEV to select an allowlisted **agent + model + effort** profile, then explicitly dispatches the task through Orca. Supports Codex, Cursor Agent, OpenCode Go, and Pi.
 
 **Paid JEV requests disabled and shadow mode by default.** Selecting a profile never starts an agent. Example profiles do not prove that a model is available on your machine.
 
@@ -13,7 +13,7 @@ An Orca plugin that uses JEV to select an allowlisted **agent + model + effort**
 Requires **Orca 1.4.265+**. Development requires **Node.js 22+**. There are no runtime dependencies or build steps: Orca loads TypeScript directly.
 
 ```sh
-orca plugin install spscream/orca-fairway@v0.9.2 --json
+orca plugin install spscream/orca-fairway@v0.10.0 --json
 ```
 
 The first command reports `approval_required` and lists the requested access. Review it, then run the exact command Orca provides with its `--approve` fingerprint. Installation does not run `npm install` or enable paid requests. On Linux outside an Orca terminal, use `orca-ide` rather than the system screen reader named `orca`. No additional catalog is required.
@@ -63,7 +63,7 @@ The panel's **Settings** tab contains the same preferences and a profile editor.
 
 1. Select a profile or click **Add profile**.
 2. Enter a unique ID, agent, and exact model ID.
-3. Select an effort for Codex/Pi. Cursor effort is encoded in its native model ID.
+3. Select an effort for Codex or Pi. Choose an exact alias for Cursor or an exact Go model for OpenCode.
 4. Describe when JEV should choose the profile.
 5. For Pi, confirm the pair after checking it yourself. Changing its model or effort clears confirmation.
 6. Choose a **Fallback profile** and save. Deleting the fallback selects the first remaining profile.
@@ -72,7 +72,9 @@ The panel's **Settings** tab contains the same preferences and a profile editor.
 
 The masked key field saves separately to Orca secret storage, never ordinary settings. Saving a dirty form replaces native settings with the displayed values. **Discard changes** reloads current values.
 
-**Codex 6.2:** New installations use `gpt-6.2-sol · medium` for `standard` and `gpt-6.2-astra · high` for `deep`. In existing installations, choose **Update standard and deep to Codex 6.2** and **Save settings** to replace the matching legacy pairs. Custom pairs can be edited individually.
+New installations use `gpt-6.2-sol · low` for `routine`, `gpt-6.2-sol · medium` for `standard`, and `gpt-6.2-astra · high` for `deep`. In existing installations, choose **Update built-in profiles to Codex 6.2**, then **Save settings** to replace matching legacy pairs. You can edit custom pairs individually.
+
+Use **Profile template** and **Add template** to add candidates for debugging, deep review, UI implementation, bounded coding, or tool-driven work. Templates stay in the draft until you save. For the Pi template, fill in a `provider/model` from `pi --list-models`, choose its thinking effort, and confirm the pair before dispatch. OpenCode Go uses a model already configured in OpenCode. On the **Task** tab, **Let JEV choose** compares all configured agents when JEV is enabled. A workflow step compares only profiles whose agents are allowed for that step.
 
 In Settings, assign each profile a **Profile level** or leave it **Unranked**. Legacy profiles remain unranked; levels are never inferred from model names. Save explicitly. Levels apply only below confidence 0.6 and do not claim measured model quality.
 
@@ -87,6 +89,7 @@ Saving settings cancels pending decisions. Changed tasks, effective configuratio
 | Codex | Orca `--model` and `--effort` | Exact pair in `codex debug models --bundled` from the available binary; older-client fallback: selected Orca account’s non-secret cache, no older than 7 days and matching `codex --version` |
 | Pi | `provider/model`; Orca maps effort to `--thinking` | Explicit `operatorConfirmed: true`; the Auto extension also checks the Pi model registry |
 | Cursor | Exact native alias, `effort: null` | Exact alias from `cursor-agent --list-models`; effort, if any, is part of that alias |
+| OpenCode Go | `opencode-go/model` through the native `opencode` agent, `effort: null` | Exact model from `opencode models` in the target workspace. Orca checks whether that host can apply the model at launch. |
 
 Cursor `auto` is excluded because it does not fix a concrete model. Pi efforts: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, after checking the pair. Manual confirmation cannot bypass Codex or Cursor catalogs.
 

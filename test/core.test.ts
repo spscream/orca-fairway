@@ -305,3 +305,52 @@ test('a direct task uses the shared 8192-byte limit through routing and launch',
   assert.equal(f.calls[0]?.[1], task)
   await assert.rejects(f.engine.plan(task + 'x', 'codex', workspace), /invalid_task/)
 })
+
+test('OpenCode Go validates the exact workspace model and dispatches through Orca without an effort override', async () => {
+  const profile = { ...DEFAULT_CONFIG.profiles[0]!, id: 'go-routine', agent: 'opencode' as const, model: 'opencode-go/glm-5.3-flash', effort: null }
+  for (const invalid of [{ ...profile, model: 'openrouter/glm-5.3-flash' }, { ...profile, effort: 'high' }]) {
+    assert.throws(() => validateConfig({ ...DEFAULT_CONFIG, profiles: [invalid], fallback: invalid.id }), /invalid_opencode_pair/)
+  }
+  assert.doesNotThrow(() => validateConfig({ ...DEFAULT_CONFIG, profiles: [profile], fallback: profile.id }))
+  const calls: string[][] = []
+  let catalog = profile.model + '-other\n'
+  const runtime = new NativeRuntime({ OPENROUTER_API_KEY: 'synthetic' }, async (file, args, options) => {
+    assert.equal(options.cwd, workspace.path)
+    assert.deepEqual(options.env, {})
+    calls.push([file, ...args])
+    return { code: 0, stdout: file === 'opencode' ? catalog : '{}' }
+  })
+  assert.equal((await runtime.verify(profile, workspace)).verified, false)
+  catalog = profile.model + '\n'
+  assert.equal((await runtime.verify(profile, workspace)).verified, true)
+  assert.deepEqual(calls, [['opencode', 'models'], ['opencode', 'models']])
+  await runtime.launch(profile, 'Synthetic Go task', workspace)
+  assert.deepEqual(calls.at(-1)?.slice(1, 11), ['agent', 'launch', '--environment', 'local', '--agent', 'opencode', '--worktree', 'folder:synthetic', '--model', profile.model])
+  assert.ok(!calls.at(-1)?.includes('--effort'))
+})
+
+test('workflow routing offers only the configured profiles allowed for the task', async () => {
+  const f = fixture({ live: true, execution: true, transport: async (_url, { body }) => {
+    if (!body) return metadata
+    const criteria = JSON.parse(body).questions.profile.criteria
+    assert.deepEqual(Object.keys(criteria), ['cursor-review', 'go-routine'])
+    assert.match(criteria['go-routine'], /opencode-go\/glm-5\.3-flash/)
+    return { answers: { profile: { type: 'choice', choice: 'go-routine', confidence: .9,
+      probabilities: { 'cursor-review': .1, 'go-routine': .9 } } }, usage: { cost: .00001 } }
+  } })
+  const template = DEFAULT_CONFIG.profiles[0]!
+  f.config.profiles.push(
+    { ...template, id: 'cursor-review', agent: 'cursor', model: 'synthetic-review', effort: null },
+    { ...template, id: 'go-routine', agent: 'opencode', model: 'opencode-go/glm-5.3-flash', effort: null },
+    { ...template, id: 'pi-tools', agent: 'pi', model: 'synthetic/tools', effort: 'off', operatorConfirmed: true },
+  )
+  const task = 'Synthetic scoped task'
+  const plan = await f.engine.plan(task, 'auto', workspace, undefined, undefined, {
+    workflow: true, routingTask: task, allowedAgents: ['cursor', 'opencode']
+  })
+  assert.equal(plan.profile.id, 'go-routine')
+  assert.equal(f.calls.length, 0)
+  await f.engine.launch(plan.id, task, workspace)
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(f.calls[0]![0], plan.profile)
+})

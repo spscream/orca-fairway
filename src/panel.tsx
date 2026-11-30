@@ -4,6 +4,7 @@ import type { Message } from './core/i18n.ts'
 import { atom, Badge, Button, Callout, Card, Code, Collapsible, Heading, IconButton, Image, Input, KeyValue, files, plugin, read, RelativeTime, Row, Select, set, Spinner, Stack, Switch, Text, Textarea, settings, type PanelContext } from 'orca'
 import type { Agent, Config, Effort, Plan, Profile } from './core/types.ts'
 import { PROFILE_LEVELS } from './core/profile-level.ts'
+import { PROFILE_PRESETS } from './core/profile-presets.ts'
 import { DEFAULT_CONFIG, record } from './core/config.ts'
 import { diagnosticExport, diagnosticHistory, type DiagnosticEvent } from './core/diagnostics.ts'
 import { budgetFromText } from './core/preferences.ts'
@@ -15,7 +16,7 @@ import { knownErrorCode } from './core/ui-errors.ts'
 const state = atom<Status | null>(null)
 const loadingStatus = atom(false), statusError = atom<Message | null>(null)
 const launching = atom(false)
-const task = atom('taskDraft', '', { persist: 'workspace' }), agent = atom<Agent>('agentDraft', 'codex', { persist: 'workspace' }), plan = atom<Plan | null>(null)
+const task = atom('taskDraft', '', { persist: 'workspace' }), agent = atom<Agent | 'auto'>('agentDraft', 'codex', { persist: 'workspace' }), plan = atom<Plan | null>(null)
 const diagnostics = atom<string | null>(null)
 const journal = atom<DiagnosticEvent[]>([]), journalLoading = atom(false), journalError = atom(false)
 const boundPlan = atom<string | null>(null), uncertain = atom<string | null>('uncertainDispatch', null, { persist: 'workspace' })
@@ -23,6 +24,11 @@ const keyBusy = atom(false), keySaved = atom(false), balanceError = atom(false)
 const balanceLoading = atom(false), balanceEpoch = atom(0)
 const draft = atom<Config>('configDraft', DEFAULT_CONFIG, { persist: 'workspace' }), budget = atom('budgetDraft', '0.1', { persist: 'workspace' }), calls = atom('callsDraft', '5', { persist: 'workspace' }), selectedProfile = atom('profileDraft', 0, { persist: 'workspace' }), dirty = atom('configDirty', false, { persist: 'workspace' }), saving = atom(false)
 const apiKey = atom(''), busy = atom(false), error = atom<Message | ''>(''), activeId = atom<string | null>(null)
+const selectedTemplate = atom('profileTemplate', '@none')
+const agentOptions: { value: Agent; label: string }[] = [
+  { value: 'codex', label: 'Codex' }, { value: 'pi', label: 'Pi' },
+  { value: 'cursor', label: 'Cursor Agent' }, { value: 'opencode', label: 'OpenCode Go' }
+]
 async function saveDiagnostics(): Promise<void> {
   const data = read(diagnostics)
   if (!data) return
@@ -55,6 +61,7 @@ function showError(e: unknown): void {
     invalid_profile_level: 'Assign a profile level or leave it unranked.', duplicate_profile: 'Profile IDs must be unique.', invalid_fallback: 'Select an existing fallback profile.',
     invalid_pi_pair: 'For Pi, enter provider/model and a supported effort.', invalid_codex_pair: 'For Codex, enter a model without a provider prefix and a supported effort.',
     invalid_cursor_pair: 'Cursor requires an exact model ID; auto is not allowed.',
+    invalid_opencode_pair: 'OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.',
     coordinator_prompt_too_large: 'The prepared coordinator prompt exceeds 65536 UTF-8 bytes.',
     workflow_active: 'Close the current workflow or complete its subtasks.', workflow_task_too_large: 'The coordinator task must fit within 8192 UTF-8 bytes.',
     workflow_workspace_changed: 'This workflow belongs to another workspace.', analysis_not_found: 'The coordinator has not written the analysis file yet.',
@@ -82,16 +89,20 @@ function editProfile(update: Partial<Profile>): void {
 }
 function codex62Replacement(profile: Profile): Profile {
   if (profile.agent !== 'codex') return profile
-  if (profile.id === 'standard' && profile.model === 'gpt-6.1-sol' && profile.effort === 'medium') {
-    return { ...profile, model: 'gpt-6.2-sol', operatorConfirmed: false }
-  }
-  if (profile.id === 'deep' && profile.model === 'gpt-6-astra' && profile.effort === 'high') {
-    return { ...profile, model: 'gpt-6.2-astra', operatorConfirmed: false }
-  }
-  return profile
+  const legacyModels: Record<string, string> = { routine: 'gpt-6-luna', standard: 'gpt-6.1-sol', deep: 'gpt-6-astra' }
+  const preset = DEFAULT_CONFIG.profiles.find(p => p.id === profile.id && p.effort === profile.effort)
+  if (!preset || profile.model !== legacyModels[preset.id]) return profile
+  return { ...profile, model: preset.model, operatorConfirmed: false }
 }
-function addProfile(): void {
+function addProfile(template?: typeof PROFILE_PRESETS[number]): void {
   const config = read(draft); if (config.profiles.length >= 24) return
+  if (template) {
+    if (config.profiles.some(profile => profile.id === template.id)) return
+    change({ profiles: [...config.profiles, { ...template, operatorConfirmed: false }] })
+    set(selectedProfile, config.profiles.length)
+    set(selectedTemplate, '@none')
+    return
+  }
   let n = 1; while (config.profiles.some(p => p.id === `profile-${n}`)) n++
   change({ profiles: [...config.profiles, { id: `profile-${n}`, agent: 'codex', model: '', effort: 'medium', description: '', level: null, operatorConfirmed: false }] })
   set(selectedProfile, config.profiles.length)
@@ -207,6 +218,8 @@ function settingsForm() {
   const config = read(draft), profile = config.profiles[read(selectedProfile)] ?? config.profiles[0]!
   const options = config.profiles.map((p, i) => ({ value: String(i), label: `${p.id || t("No ID")} · ${p.agent} · ${p.model || t("model not set")}` }))
   const efforts = profile.agent === 'pi' ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  const templates = PROFILE_PRESETS.filter(template => !config.profiles.some(p => p.id === template.id))
+  const template = templates.find(p => p.id === read(selectedTemplate))
   return <Stack gap="md">
     <Card title={t("Mode and limits")} description={t("These settings are also available in Settings → Plugins → Fairway.")}>
       <Stack gap="sm">
@@ -221,13 +234,20 @@ function settingsForm() {
     </Card>
     <Card title={t("Allowed profiles")} description={t("Up to 24 profiles. Pair availability is verified separately before dispatch.")}>
       <Stack gap="sm">
-        {config.profiles.some(p => codex62Replacement(p) !== p) ? <Button onPress={() => change({ profiles: read(draft).profiles.map(codex62Replacement) })}>{t('Update standard and deep to Codex 6.2')}</Button> : null}
+        {config.profiles.some(p => codex62Replacement(p) !== p) ? <Button onPress={() => change({ profiles: read(draft).profiles.map(codex62Replacement) })}>{t('Update built-in profiles to Codex 6.2')}</Button> : null}
+        {templates.length && config.profiles.length < 24 ? <Row gap="sm" wrap>
+          <Select label={t('Profile template')} value={template?.id ?? '@none'} options={[
+            { value: '@none', label: t('Select a profile template') },
+            ...templates.map(p => ({ value: p.id, label: [p.id, p.model || 'provider/model', p.effort].filter(Boolean).join(' · ') })),
+          ]} onChange={v => set(selectedTemplate, v)} />
+          <Button disabled={!template} onPress={() => { if (template) addProfile(template) }}>{t('Add template')}</Button>
+        </Row> : null}
         <Select label={t("Profile to edit")} value={String(read(selectedProfile))} options={options} onChange={v => set(selectedProfile, Number(v))} />
-        <Row gap="sm" wrap><Button icon="add" disabled={config.profiles.length >= 24} onPress={addProfile}>{t("Add profile")}</Button><Button icon="delete" variant="ghost" disabled={config.profiles.length <= 1} onPress={removeProfile}>{t("Delete profile")}</Button></Row>
+        <Row gap="sm" wrap><Button icon="add" disabled={config.profiles.length >= 24} onPress={() => addProfile()}>{t("Add profile")}</Button><Button icon="delete" variant="ghost" disabled={config.profiles.length <= 1} onPress={removeProfile}>{t("Delete profile")}</Button></Row>
         <Input label={t("Profile ID")} value={profile.id} maxLength={40} onChange={id => editProfile({ id })} />
-        <Select label={t("Profile agent")} value={profile.agent} options={[{ value: 'codex', label: 'Codex' }, { value: 'pi', label: 'Pi' }, { value: 'cursor', label: 'Cursor Agent' }]} onChange={v => editProfile({ agent: v as Agent, model: '', effort: v === 'cursor' ? null : 'medium', operatorConfirmed: false })} />
-        <Input label={t("Profile model")} value={profile.model} maxLength={120} placeholder={profile.agent === 'pi' ? 'provider/model' : t("Exact ID from the agent catalog")} onChange={model => editProfile({ model, operatorConfirmed: false })} />
-        {profile.agent === 'cursor' ? <Text muted>{t("Cursor effort is encoded in its native model ID. No separate effort flag is sent; auto is not allowed.")}</Text> : <Select label={t("Profile effort")} value={profile.effort ?? 'medium'} options={efforts.map(value => ({ value, label: value === 'none' ? t("none") : value }))} onChange={v => editProfile({ effort: v as Effort, operatorConfirmed: false })} />}
+        <Select label={t("Profile agent")} value={profile.agent} options={agentOptions} onChange={v => editProfile({ agent: v as Agent, model: '', effort: v === 'cursor' || v === 'opencode' ? null : 'medium', operatorConfirmed: false })} />
+        <Input label={t("Profile model")} value={profile.model} maxLength={120} placeholder={profile.agent === 'opencode' ? 'opencode-go/model' : profile.agent === 'pi' ? 'provider/model' : t("Exact ID from the agent catalog")} onChange={model => editProfile({ model, operatorConfirmed: false })} />
+        {profile.agent === 'opencode' ? <Text muted>{t('OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.')}</Text> : profile.agent === 'cursor' ? <Text muted>{t("Cursor effort is encoded in its native model ID. No separate effort flag is sent; auto is not allowed.")}</Text> : <Select label={t("Profile effort")} value={profile.effort ?? 'medium'} options={efforts.map(value => ({ value, label: value === 'none' ? t("none") : value }))} onChange={v => editProfile({ effort: v as Effort, operatorConfirmed: false })} />}
         <Select label={t("Profile level")} value={profile.level ?? 'unranked'} options={[{ value: 'unranked', label: t("Unranked") }, ...PROFILE_LEVELS.map(value => ({ value, label: value }))]} onChange={v => editProfile({ level: v === 'unranked' ? null : v as Profile['level'] })} />
         <Text muted>{t("Levels apply only below the confidence threshold: routine < standard < deep. Unknown levels use the fallback.")}</Text>
         <Textarea label={t("When to choose this profile")} value={profile.description} maxLength={400} rows={3} placeholder={t("Task class, complexity, and selection criteria; no secrets.")} onChange={description => editProfile({ description })} />
@@ -279,12 +299,12 @@ export default function Panel() {
           {s && !s.workspace ? <Text tone="warning">{t("Open a local Orca workspace.")}</Text> : null}
           {s?.workspace ? <Text>{t('Target workspace')} · {s.workspace.name} · {s.workspace.path}</Text> : null}
           <Text muted size="xs">{t("Drafts are saved locally for this workspace. The key field is never saved.")}</Text>
-          <Select label={t("Agent")} disabled={read(launching)} value={read(agent)} options={[{ value: 'codex', label: 'Codex' }, { value: 'pi', label: 'Pi' }, { value: 'cursor', label: 'Cursor Agent' }]} onChange={v => { void cancel(); set(agent, v as Agent) }} />
+          <Select label={t("Agent")} disabled={read(launching)} value={read(agent)} options={[{ value: 'auto', label: t('Let JEV choose') }, ...agentOptions]} onChange={v => { void cancel(); set(agent, v as Agent | 'auto') }} />
           <Textarea label={t("Task description")} disabled={read(launching)} value={read(task)} rows={6} maxLength={TASK_BYTES} placeholder={t("A short task description without secrets or source code")} onChange={v => { void cancel(); set(task, v) }} />
           {taskWarning ? <Text tone="warning" size="sm">{t(taskWarning)}</Text> : null}
           <Row gap="sm" wrap><Button icon="branch" disabled={waiting || !!read(uncertain) || !read(task).trim() || bytes(read(task)) > TASK_BYTES || !s?.workspace} onPress={route}>{t("Select profile")}</Button><Button variant="ghost" disabled={read(launching) || (!waiting && (!p || p.state !== 'shadow'))} onPress={cancel}>{t("Cancel selection")}</Button></Row>
           {waiting ? <Spinner label={t("Working")} /> : null}
-          {p ? <Card title={p.profile.model} description={`${p.profile.agent} · ${p.profile.effort ?? t("effort encoded in the Cursor ID")}`}>
+          {p ? <Card title={p.profile.model} description={[p.profile.agent, p.profile.effort ?? (p.profile.agent === 'cursor' ? t("effort encoded in the Cursor ID") : null)].filter(Boolean).join(' · ')}>
             <Stack gap="sm">
               <KeyValue items={[{ label: t("Reason"), value: p.reason === 'offline' ? t('Uses the fallback profile. No paid requests.') : p.reason === 'selected' ? t('Profile selected') : displayState(p.reason) }, { label: t("Verification"), value: p.evidence.verified ? t("Pair verified") : t("The model and effort pair is unverified.") }, { label: t("Confidence"), value: p.confidence === null ? '—' : p.confidence.toFixed(2) }, { label: t("State"), value: displayState(p.state) }]} />
               <Collapsible title={t("Details")}><Code block>{JSON.stringify({ reason: p.reason, source: p.evidence.source, state: p.state }, null, 2)}</Code></Collapsible>

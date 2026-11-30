@@ -64,12 +64,17 @@ async function readModelCatalog(path: string): Promise<string> {
 export class NativeRuntime implements Runtime {
   constructor(private readonly env: NodeJS.ProcessEnv = process.env, private readonly run: Runner = runFile,
     private readonly read: (path: string) => Promise<string> = readModelCatalog) {}
-  async verify(profile: Profile): Promise<Evidence> {
+  async verify(profile: Profile, workspace?: Workspace): Promise<Evidence> {
     if (profile.agent === 'pi') return { verified: profile.operatorConfirmed, source: profile.operatorConfirmed ? 'operator_confirmed_pi_pair' : 'pi_pair_requires_confirmation' }
     if (profile.agent === 'cursor') {
       const result = await this.run('cursor-agent', ['--list-models'], { env: childEnvironment(this.env), timeout: 10_000 })
       const aliases = result.stdout.split('\n').map(l => /^([a-zA-Z0-9._-]+) - /.exec(l.trim())?.[1]).filter(Boolean)
       return { verified: aliases.includes(profile.model), source: 'cursor_native_catalog' }
+    }
+    if (profile.agent === 'opencode') {
+      requireThat(workspace?.host === 'local' && isAbsolute(workspace.path), 'invalid_workspace')
+      const result = await this.run('opencode', ['models'], { cwd: workspace.path, env: childEnvironment(this.env), timeout: 10_000 })
+      return { verified: result.code === 0 && result.stdout.split('\n').some(line => line.trim() === profile.model), source: 'opencode_native_catalog' }
     }
     // Read only the catalog embedded in this exact binary: no refresh, network or agent session.
     // Older clients may lack this command; only command failure permits the strict cache fallback.

@@ -1,5 +1,9 @@
 import type { Message } from './en.ts'
 export default {
+  "Profile template": "Profil şablonu",
+  "Select a profile template": "Profil şablonu seçin",
+  "Add template": "Şablon ekle",
+  "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode tam bir opencode-go/model kimliği gerektirir ve modelin varsayılan akıl yürütme düzeyini kullanır.",
   "Text is too long.": "Metin çok uzun.",
   "Wrong number of items.": "Öğe sayısı yanlış.",
   "The file or required field is missing.": "Dosya veya zorunlu alan eksik.",
@@ -28,7 +32,7 @@ export default {
   "JEV usage": "JEV kullanımı",
   "Unable to load status.": "Durum yüklenemedi.",
   "Finish the active plan or confirm its executor has ended before starting another plan.": "Başka bir planı başlatmadan önce etkin planı tamamlayın veya yürütücünün işi bitirdiğini doğrulayın.",
-  "Update standard and deep to Codex 6.2": "standard ve deep profillerini Codex 6.2 sürümüne yükselt",
+  "Update built-in profiles to Codex 6.2": "Yerleşik profilleri Codex 6.2 sürümüne yükselt",
   "The prepared executor prompt exceeds 65536 UTF-8 bytes.": "Yürütücü için hazırlanan talimat 65536 UTF-8 baytını aşıyor.",
   "Read executor report": "Yürütücü raporunu oku",
   "Executor report": "Yürütücü raporu",

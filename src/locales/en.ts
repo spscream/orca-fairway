@@ -1,4 +1,8 @@
 export const en = {
+  "Profile template": "Profile template",
+  "Select a profile template": "Select a profile template",
+  "Add template": "Add template",
+  "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.",
   "Text is too long.": "Text is too long.",
   "Wrong number of items.": "Wrong number of items.",
   "The file or required field is missing.": "The file or required field is missing.",
@@ -27,7 +31,7 @@ export const en = {
   "JEV usage": "JEV usage",
   "Unable to load status.": "Unable to load status.",
   "Finish the active plan or confirm its executor has ended before starting another plan.": "Finish the active plan or confirm its executor has ended before starting another plan.",
-  "Update standard and deep to Codex 6.2": "Update standard and deep to Codex 6.2",
+  "Update built-in profiles to Codex 6.2": "Update built-in profiles to Codex 6.2",
   "The prepared executor prompt exceeds 65536 UTF-8 bytes.": "The prepared executor prompt exceeds 65536 UTF-8 bytes.",
   "Read executor report": "Read executor report",
   "Executor report": "Executor report",

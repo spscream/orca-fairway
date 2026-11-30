@@ -1,4 +1,8 @@
-export type Agent = 'codex' | 'pi' | 'cursor'
+export const AGENT_IDS = ['codex', 'pi', 'cursor', 'opencode'] as const
+export type Agent = typeof AGENT_IDS[number]
+export function supportedAgent(value: unknown): value is Agent {
+  return AGENT_IDS.some(agent => agent === value)
+}
 export type Effort = 'off' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Profile {
   id: string
@@ -36,7 +40,7 @@ export interface Store { exclusive?<T>(action: () => Promise<T>): Promise<T>; ge
 export interface Transport { (url: string, options: { body?: string; key?: string; signal: AbortSignal }): Promise<unknown> }
 export interface CommandResult { code: number; stdout: string }
 export interface Runtime {
-  verify(profile: Profile): Promise<Evidence>
+  verify(profile: Profile, workspace?: Workspace): Promise<Evidence>
   observe?(plan: Plan, workspace: Workspace): Promise<'working' | 'done' | 'blocked' | 'unknown'>
   launch(profile: Profile, task: string, workspace: Workspace): Promise<CommandResult>
 }

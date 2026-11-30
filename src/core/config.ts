@@ -1,5 +1,5 @@
 import { COORDINATOR_TASK_BYTES, COORDINATOR_PROMPT_BYTES, WORKFLOW_PROMPT_BYTES, TASK_BYTES } from './limits.ts'
-import type { Config, Profile } from './types.ts'
+import { supportedAgent, type Config, type Profile } from './types.ts'
 import { PROFILE_LEVELS } from './profile-level.ts'
 export class RouterError extends Error {
   constructor(public readonly code: string) { super(code); this.name = 'RouterError' }
@@ -19,7 +19,7 @@ export function validateProfile(x: unknown): Profile {
   requireThat(record(x) && exact(x, ['id', 'agent', 'model', 'effort', 'description', 'operatorConfirmed', 'level']), 'invalid_profile')
   requireThat(x.level === null || PROFILE_LEVELS.includes(x.level as typeof PROFILE_LEVELS[number]), 'invalid_profile_level')
   requireThat(typeof x.id === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(x.id), 'invalid_profile_id')
-  requireThat(['codex', 'pi', 'cursor'].includes(x.agent as string), 'invalid_agent')
+  requireThat(supportedAgent(x.agent), 'invalid_agent')
   requireThat(typeof x.model === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(x.model) && !x.model.includes('..'), 'invalid_model')
   requireThat(x.effort === null || ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(x.effort as string), 'invalid_effort')
   requireThat(typeof x.description === 'string' && x.description.length >= 1 && x.description.length <= 400 && !x.description.includes('\0'), 'invalid_description')
@@ -28,6 +28,7 @@ export function validateProfile(x: unknown): Profile {
   if (x.agent === 'codex') requireThat(!x.model.includes('/') && x.effort !== null && x.effort !== 'off', 'invalid_codex_pair')
   // Cursor effort is already encoded in the exact native model alias; never invent a separate flag.
   if (x.agent === 'cursor') requireThat(x.effort === null && x.model !== 'auto', 'invalid_cursor_pair')
+  if (x.agent === 'opencode') requireThat(x.effort === null && /^opencode-go\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(x.model), 'invalid_opencode_pair')
   return structuredClone(x) as unknown as Profile
 }
 export function validateConfig(x: unknown): Config {
@@ -62,7 +63,7 @@ export function validateWorkflowPrompt(x: unknown): asserts x is string {
 export const DEFAULT_CONFIG: Config = {
   version: 1, live: false, unlimitedJev: false, execution: false, budgetMicrousd: 100_000, maxCalls: 5,
   fallback: 'standard', profiles: [
-    { id: 'routine', level: 'routine', agent: 'codex', model: 'gpt-6-luna', effort: 'low', description: 'Small, local, well-specified task with direct checks.', operatorConfirmed: false },
+    { id: 'routine', level: 'routine', agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', description: 'Small, local, well-specified task with direct checks.', operatorConfirmed: false },
     { id: 'standard', level: 'standard', agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', description: 'Ordinary investigation or implementation, several steps and moderate ambiguity.', operatorConfirmed: false },
     { id: 'deep', level: 'deep', agent: 'codex', model: 'gpt-6.2-astra', effort: 'high', description: 'Difficult architecture, distributed failures, protocol invariants and explicit tradeoffs.', operatorConfirmed: false }
   ]
