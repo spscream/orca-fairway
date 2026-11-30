@@ -49,7 +49,7 @@ export class Automatic {
       for (const run of Object.values(old.runs)) {
         requireThat(!['dispatch_pending', 'dispatch_unknown'].includes(run.state), 'automatic_workflow_active')
         if (run.state === 'submitted') {
-          const observed = run.plan && await this.runtime.observe?.(run.plan, old.workspace)
+          const observed = run.turnEnded ? 'done' : run.plan && await this.runtime.observe?.(run.plan, old.workspace)
           requireThat(observed === 'done', 'automatic_workflow_active')
         }
       }
@@ -166,7 +166,7 @@ export class Automatic {
           if (!run.result) return a.reason === 'legacy_review' ? w : this.mark(w, 'running', 'legacy_review')
           const elapsed = this.now() - (run.startedAt ?? 0)
           stage = 'observe'
-          const observed = run.plan && this.runtime.observe ? await this.runtime.observe(run.plan, w.workspace) : 'unknown'
+          const observed = run.turnEnded ? 'done' : run.plan && this.runtime.observe ? await this.runtime.observe(run.plan, w.workspace) : 'unknown'
           if (this.stopped) return w
           if (observed !== 'done' && elapsed >= 30 * 60_000) return this.mark(w, 'paused', 'step_timeout')
           if (observed === 'blocked' && elapsed > 15000) return this.mark(w, 'paused', 'agent_blocked')
@@ -175,7 +175,7 @@ export class Automatic {
           // Read only after turn end: a partially written or provisional report is not a failure yet.
           stage = 'report'
           let result
-          try { result = await this.flows.result(w.id, stepId, w.workspace) }
+          try { result = await this.flows.result(w.id, stepId, w.workspace, true) }
           catch { return this.mark(w, 'paused', 'result_invalid') }
           if (result?.repair && a.endToEnd && !w.analysis!.steps.find(step => step.id === stepId)?.reviewRequired) {
             try { return await this.flows.repair(w.id, stepId, w.workspace) }

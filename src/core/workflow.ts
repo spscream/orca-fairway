@@ -5,7 +5,7 @@ import { savedPlan, savedHash, savedId, unsigned } from './saved-plan.ts'
 import { randomUUID } from 'node:crypto'
 import { digest, Engine } from './engine.ts'
 import { record, requireThat, RouterError, validateCoordinatorTask, validateCoordinatorPrompt, validateWorkflowPrompt, validateTask } from './config.ts'
-import { resultInstructions, validateStepResult, type StepResult } from './results.ts'
+import { MANUAL_REVIEW_BYTES, REPORT_BYTES, REPORT_SUMMARY_BYTES, reportBytes, ResultValidationError, resultInstructions, validateStepResult, type ResultIssue, type StepResult } from './results.ts'
 import { parseJson } from './json.ts'
 import type { Agent, Plan, Store, Workspace } from './types.ts'
 
@@ -21,7 +21,8 @@ export interface Analysis {
 export interface StepRun {
   state: 'waiting' | 'planned' | 'dispatch_pending' | 'submitted' | 'dispatch_unknown' | 'dispatch_failed' | 'completed'
   plan: Plan | null; review: string | null
-  result?: { token: string; path: string }
+  result?: { token: string; path: string; summaryLimit?: typeof REPORT_SUMMARY_BYTES }
+  turnEnded?: true
   outcome?: Pick<StepResult, 'status' | 'summary' | 'checks' | 'findings' | 'questions' | 'repair'>
   startedAt?: number
 }
@@ -184,7 +185,8 @@ export class Workflows {
     for (const step of steps) {
       const run = w.runs[step.id]
       requireThat(record(run) && ['waiting', 'planned', 'dispatch_pending', 'submitted', 'dispatch_unknown', 'dispatch_failed', 'completed'].includes(run.state), 'invalid_workflow')
-      requireThat(run.state === 'completed' ? typeof run.review === 'string' && run.review.trim() && !run.review.includes('\0') && Buffer.byteLength(run.review) <= 160 : run.review === null, 'invalid_workflow')
+      requireThat(run.state === 'completed' ? typeof run.review === 'string' && run.review.trim() && !run.review.includes('\0') && Buffer.byteLength(run.review) <= REPORT_SUMMARY_BYTES : run.review === null, 'invalid_workflow')
+      requireThat(run.turnEnded === undefined || run.turnEnded === true && run.result && ['submitted', 'completed'].includes(run.state), 'invalid_workflow')
       requireThat(run.startedAt === undefined || unsigned(run.startedAt), 'invalid_workflow')
       if (run.state === 'waiting') {
         requireThat(run.plan === null && run.result === undefined && run.outcome === undefined && run.startedAt === undefined, 'invalid_workflow')
@@ -199,6 +201,7 @@ export class Workflows {
       requireThat(allowedStates[run.state].includes(plan.state), 'invalid_workflow')
       if (run.result !== undefined) {
         requireThat(record(run.result) && savedId(run.result.token) && typeof run.result.path === 'string' &&
+          (run.result.summaryLimit === undefined || run.result.summaryLimit === REPORT_SUMMARY_BYTES) &&
           isAbsolute(run.result.path) && !run.result.path.includes('\0') && basename(run.result.path) === `result-${step.id}-${run.result.token}.json` &&
           (!this.artifacts.resultPath || run.result.path === this.artifacts.resultPath(id, step.id, run.result.token, artifactRoot)), 'invalid_workflow')
       }
@@ -239,17 +242,42 @@ export class Workflows {
       w.automatic = automatic; await this.engine.workflowEvent(id, 'automatic_' + automatic.state, undefined, { reason: automatic.reason, ...(automatic.failureStage ? { stage: automatic.failureStage } : {}) }); return this.save(w)
     })
   }
-  async result(id: string, stepId: string, workspace: Workspace): Promise<StepResult | null> {
+  private async readReport(w: Workflow, stepId: string): Promise<StepResult | null> {
+    const run = w.runs[stepId]
+    requireThat(run?.result && this.artifacts.readResult, 'result_contract_missing')
+    let raw: string | null
+    try { raw = await this.artifacts.readResult(w.id, stepId, run.result.token, artifactWorkspace(w)) }
+    catch (error) {
+      if (error instanceof ResultValidationError) throw error
+      throw new ResultValidationError({ path: 'file', rule: 'unreadable' })
+    }
+    if (raw === null) return null
+    reportBytes(Buffer.byteLength(raw), REPORT_BYTES, 'file')
+    let report: unknown
+    try { report = parseJson(raw) }
+    catch { throw new ResultValidationError({ path: 'file', rule: 'json' }) }
+    return validateStepResult(report, w.id, stepId, run)
+  }
+  async reportIssue(w: Workflow, stepId: string): Promise<ResultIssue | null> {
+    try { return await this.readReport(w, stepId) ? null : { path: 'file', rule: 'missing' } }
+    catch (error) {
+      if (error instanceof ResultValidationError) return error.issue
+      throw error
+    }
+  }
+  async result(id: string, stepId: string, workspace: Workspace, turnEnded = false): Promise<StepResult | null> {
     return this.serial(async () => {
       const w = await this.get(id, workspace), run = w.runs[stepId]
       requireThat(run?.result && this.artifacts.readResult, 'result_contract_missing')
       if (run.state === 'completed' && w.automatic?.endToEnd && run.outcome?.repair) {
         return { version: 3, workflowId: id, stepId, planId: run.plan!.id, token: run.result.token, ...run.outcome }
       }
-      const raw = await this.artifacts.readResult(id, stepId, run.result.token, artifactWorkspace(w))
-      if (raw === null) return null
-      requireThat(Buffer.byteLength(raw) <= 8192, 'invalid_step_result')
-      const result = validateStepResult(parseJson(raw), id, stepId, run)
+      if (turnEnded && run.state === 'submitted' && !run.turnEnded) {
+        run.turnEnded = true
+        await this.save(w)
+      }
+      const result = await this.readReport(w, stepId)
+      if (!result) return null
       run.outcome = { status: result.status, summary: result.summary, checks: result.checks, questions: result.questions, ...(result.version >= 2 ? { findings: result.findings! } : {}), ...(result.version === 3 ? { repair: result.repair! } : {}) }
       await this.save(w)
       return result
@@ -397,7 +425,8 @@ export class Workflows {
       if (!automatic) delete run.result
       if (automatic) {
         requireThat(this.artifacts.createResult && this.artifacts.readResult, 'result_contract_missing')
-        const token = randomUUID(); run.result = { token, path: await this.artifacts.createResult(id, stepId, token, artifactWorkspace(w)) }
+        const token = randomUUID()
+        run.result = { token, path: await this.artifacts.createResult(id, stepId, token, artifactWorkspace(w)), summaryLimit: REPORT_SUMMARY_BYTES }
         // The result contract is bound before hashing the exact executor prompt.
         run.plan = { id: planId } as Plan
       }
@@ -424,7 +453,7 @@ export class Workflows {
     })
   }
   async review(id: string, stepId: string, review: string, workspace: Workspace, automatic = false): Promise<Workflow> {
-    requireThat(typeof review === 'string' && review.trim().length > 0 && Buffer.byteLength(review) <= 160 && !review.includes('\0'), 'invalid_review')
+    requireThat(typeof review === 'string' && review.trim().length > 0 && Buffer.byteLength(review) <= (automatic ? REPORT_SUMMARY_BYTES : MANUAL_REVIEW_BYTES) && !review.includes('\0'), 'invalid_review')
     return this.serial(async () => {
       const w = await this.get(id, workspace), run = w.runs[stepId]
       requireThat(automatic || w.automatic?.state !== 'running' || !run?.result, 'automatic_running')

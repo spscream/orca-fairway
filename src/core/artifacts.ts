@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { mkdir, open, realpath, lstat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { requireThat } from './config.ts'
+import { REPORT_BYTES, reportBytes } from './results.ts'
 import type { Artifacts } from './workflow.ts'
 export class PrivateArtifacts implements Artifacts {
   constructor(private root: string) {}
@@ -53,7 +54,7 @@ export class PrivateArtifacts implements Artifacts {
     return path
   }
   readResult(id: string, stepId: string, token: string, workspace?: string): Promise<string | null> {
-    return this.readBounded(id, this.resultName(stepId, token), 8192, 'invalid_step_result', workspace)
+    return this.readBounded(id, this.resultName(stepId, token), REPORT_BYTES, 'invalid_step_result', workspace)
   }
   read(id: string, workspace?: string): Promise<string | null> { return this.readBounded(id, 'analysis.json', 32768, 'invalid_analysis', workspace) }
   private async readBounded(id: string, name: string, limit: number, error: string, workspace?: string): Promise<string | null> {
@@ -65,7 +66,9 @@ export class PrivateArtifacts implements Artifacts {
       const stat = await lstat(path); requireThat(stat.isFile() && !stat.isSymbolicLink(), 'artifact_path_refused')
       const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
       try {
-        const info = await file.stat(); requireThat(info.isFile() && info.nlink === 1 && info.dev === stat.dev && info.ino === stat.ino && info.size <= limit, error)
+        const info = await file.stat(); requireThat(info.isFile() && info.nlink === 1 && info.dev === stat.dev && info.ino === stat.ino, error)
+        if (error === 'invalid_step_result') reportBytes(info.size, limit, 'file')
+        else requireThat(info.size <= limit, error)
         const buffer = Buffer.alloc(limit + 1)
         let bytesRead = 0
         while (bytesRead < buffer.length) {

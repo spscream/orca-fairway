@@ -58,6 +58,7 @@ function showError(e: unknown): void {
     coordinator_prompt_too_large: 'The prepared coordinator prompt exceeds 65536 UTF-8 bytes.',
     workflow_active: 'Close the current workflow or complete its subtasks.', workflow_task_too_large: 'The coordinator task must fit within 8192 UTF-8 bytes.',
     workflow_workspace_changed: 'This workflow belongs to another workspace.', analysis_not_found: 'The coordinator has not written the analysis file yet.',
+    workspace_target_changed: 'The workspace changed. Confirm the displayed workspace and try again.',
     invalid_analysis: 'The analysis file is invalid or exceeds the limits.', invalid_dependencies: 'The workflow contains duplicate steps, a cycle, or an unknown dependency.',
     analysis_needs_clarification: 'Resolve open questions and unavailable sources with the coordinator first.', analysis_already_approved: 'An approved workflow cannot be replaced. Create a new workflow.',
     analysis_missing_sources: 'The analysis must list every URL from the original task.',
@@ -132,11 +133,21 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
  ctx.subscriptions.push(settings.onDidChange(() => { void refresh() })); void refresh(); if (read(tab) === 'history') void loadHistory() }
 async function route(): Promise<void> {
-  if (read(uncertain) || bytes(read(task)) > TASK_BYTES) return
+  const target = read(state)?.workspace
+  if (!target || read(uncertain) || bytes(read(task)) > TASK_BYTES) return
   const id = Array.from({ length: 36 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
   set(activeId, id); set(busy, true); set(error, ''); set(plan, null)
-  try { const p = await plugin.request('fairway.plan', { id, task: read(task), agent: read(agent) }, { timeoutMs: 30_000 }); if (read(activeId) === id) { set(plan, p); set(boundPlan, p.id); set(state, await plugin.request('fairway.status')) } }
-  catch (e) { showError(e) } finally { set(busy, false) }
+  try {
+    const p = await plugin.request('fairway.plan', { id, target, task: read(task), agent: read(agent) }, { timeoutMs: 30_000 })
+    const next = await plugin.request('fairway.status')
+    if (read(activeId) === id) {
+      set(state, next)
+      if (next.workspace?.id === target.id && next.workspace.path === target.path) { set(plan, p); set(boundPlan, p.id) }
+    }
+  } catch (e) {
+    if (knownErrorCode(e, new Set(['workspace_target_changed']))) await refresh()
+    showError(e)
+  } finally { set(busy, false) }
 }
 async function cancel(): Promise<void> {
   const id = read(activeId) ?? read(plan)?.id
@@ -144,11 +155,16 @@ async function cancel(): Promise<void> {
   if (id) try { await plugin.request('fairway.cancel', { id }) } catch (e) { showError(e) }
 }
 async function launch(): Promise<void> {
-  const p = read(plan); if (!p || read(uncertain) || read(boundPlan) !== p.id || !read(task).trim() || bytes(read(task)) > TASK_BYTES) return
+  const p = read(plan), target = read(state)?.workspace
+  if (!target || !p || read(uncertain) || read(boundPlan) !== p.id || !read(task).trim() || bytes(read(task)) > TASK_BYTES) return
   set(busy, true); set(launching, true); set(activeId, null); set(error, '')
   set(uncertain, p.id)
-  try { set(plan, await plugin.request('fairway.launch', { id: p.id, task: read(task) }, { timeoutMs: 45_000 })); set(uncertain, null) }
-  catch (e) { set(uncertain, p.id); set(plan, { ...p, state: 'dispatch_unknown' }); showError(e); await refresh() } finally { set(busy, false); set(launching, false) }
+  try { set(plan, await plugin.request('fairway.launch', { id: p.id, target, task: read(task) }, { timeoutMs: 45_000 })); set(uncertain, null) }
+  catch (e) {
+    if (knownErrorCode(e, new Set(['workspace_target_changed']))) set(uncertain, null)
+    else set(plan, { ...p, state: 'dispatch_unknown' })
+    await refresh(); showError(e)
+  } finally { set(busy, false); set(launching, false) }
 }
 async function save(): Promise<void> {
   set(error, ''); set(saving, true)
@@ -250,13 +266,18 @@ export default function Panel() {
     </Row>
       {read(tab) === 'workflow' ? workflowPanel(s, w => {
         set(error, ''); reconcileWorkflow(w)
-        const current = read(state); if (current) set(state, { ...current, workflow: w })
+        const current = read(state)
+        if (current?.workspace?.id === w.workspace.id && current.workspace.path === w.workspace.path) set(state, { ...current, workflow: w })
         void plugin.request('fairway.status').then(next => set(state, next)).catch(showError)
-      }, showError, () => set(tab, 'settings')) : null}
+      }, e => {
+        showError(e)
+        if (knownErrorCode(e, new Set(['workspace_target_changed']))) void refresh()
+      }, () => set(tab, 'settings')) : null}
       {read(tab) === 'task' ?
         <Stack gap="md">
           {s ? <Callout tone="neutral" title={s?.config.live ? t("JEV enabled") : t("JEV disabled")}><Text>{s?.config.live ? t("JEV receives only the entered description and allowed profile cards.") : t("Uses the fallback profile. No paid requests.")}</Text></Callout> : null}
           {s && !s.workspace ? <Text tone="warning">{t("Open a local Orca workspace.")}</Text> : null}
+          {s?.workspace ? <Text>{t('Target workspace')} · {s.workspace.name} · {s.workspace.path}</Text> : null}
           <Text muted size="xs">{t("Drafts are saved locally for this workspace. The key field is never saved.")}</Text>
           <Select label={t("Agent")} disabled={read(launching)} value={read(agent)} options={[{ value: 'codex', label: 'Codex' }, { value: 'pi', label: 'Pi' }, { value: 'cursor', label: 'Cursor Agent' }]} onChange={v => { void cancel(); set(agent, v as Agent) }} />
           <Textarea label={t("Task description")} disabled={read(launching)} value={read(task)} rows={6} maxLength={TASK_BYTES} placeholder={t("A short task description without secrets or source code")} onChange={v => { void cancel(); set(task, v) }} />

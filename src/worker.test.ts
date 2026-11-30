@@ -43,7 +43,7 @@ test('diagnostic history survives worker restart, repairs a damaged entry and st
       return exported.events
     }
     assert.deepEqual(await view(), [...legacy, left, right])
-    await worker.request('fairway.plan', { id: requestId, task: 'new private task text', agent: 'codex' })
+    await worker.request('fairway.plan', { target: { id: 'synthetic', path: '/synthetic-project' }, id: requestId, task: 'new private task text', agent: 'codex' })
     const saved = await view()
     assert.equal(saved.length, 200)
     assert.deepEqual(saved.slice(0, -2), [...legacy.slice(2), left, right])
@@ -57,7 +57,7 @@ test('diagnostic history survives worker restart, repairs a damaged entry and st
     await worker.deactivate()
     worker = await mountWorker({ default: createWorker(runtime, transport) }, { host })
     assert.deepEqual(await view(), saved)
-    await worker.request('fairway.plan', { id: nextId, task: 'second private task text', agent: 'codex' })
+    await worker.request('fairway.plan', { target: { id: 'synthetic', path: '/synthetic-project' }, id: nextId, task: 'second private task text', agent: 'codex' })
     const updated = await view()
     assert.equal(updated.length, 200)
     assert.deepEqual(updated.slice(0, -2), saved.slice(2))
@@ -76,7 +76,7 @@ test('a non-array diagnostic journal can be replaced by new events', async () =>
     const empty = await worker.request('fairway.history') as { json: string }
     assert.deepEqual(JSON.parse(empty.json), [])
     const id = randomUUID()
-    await worker.request('fairway.plan', { id, task: 'private task text', agent: 'codex' })
+    await worker.request('fairway.plan', { target: { id: 'synthetic', path: '/synthetic-project' }, id, task: 'private task text', agent: 'codex' })
     const saved = await worker.request('fairway.history') as { exportJson: string }
     const { events } = JSON.parse(saved.exportJson)
     assert.deepEqual(events.map((event: { id: string; state: string }) => [event.id, event.state]), [[id, 'planning'], [id, 'shadow']])
@@ -91,9 +91,35 @@ test('local group folders with null host are supported; remote workspaces are re
       'workspace.list': { workspaces: [{ id: 'synthetic', kind, name: 'Synthetic', path: '/synthetic-project', branch: null, hostId }], truncated: false }
     } })
     const worker = await mountWorker({ default: createWorker(runtime) }, { host })
-    assert.equal((await worker.request('fairway.status') as any).workspace, expected)
+    assert.deepEqual((await worker.request('fairway.status') as any).workspace, expected ? { id: expected, path: '/synthetic-project', name: 'Synthetic' } : null)
     assert.deepEqual(worker.refusals, []); await worker.deactivate()
   }
+})
+test('a changed project ID or path blocks routing, plan creation and launch before side effects', async () => {
+  let verifications = 0, launches = 0, artifacts = 0, decisions = 0
+  const current = { id: 'current', path: '/synthetic-project' }
+  const host = mockHost({ storage: { config: { ...DEFAULT_CONFIG, execution: true, live: true } as any }, results: {
+    'workspace.readContext': { workspaceId: current.id, branch: 'main', displayName: 'Current', terminals: [] },
+    'workspace.list': { workspaces: [{ ...current, kind: 'folder', name: 'Current', branch: null, hostId: null }], truncated: false }
+  } })
+  const runtime: Runtime = {
+    verify: async () => { verifications++; return { verified: true, source: 'synthetic' } },
+    launch: async () => { launches++; throw new Error('unexpected launch') }
+  }
+  const worker = await mountWorker({ default: createWorker(runtime,
+    async () => { decisions++; throw new Error('unexpected decision') },
+    { create: async () => { artifacts++; return '/synthetic-private/analysis.json' }, read: async () => null }) }, { host })
+  try {
+    assert.deepEqual((await worker.request('fairway.status')).workspace, { ...current, name: 'Current' })
+    for (const target of [{ ...current, id: 'old-project' }, { ...current, path: '/old-path' }]) {
+      const task = 'Synthetic task', id = randomUUID()
+      await assert.rejects(worker.request('fairway.plan', { id, target, task, agent: 'codex' }), /workspace_target_changed/)
+      await assert.rejects(worker.request('fairway.workflow.create', { target, task, routingBrief: task, endToEnd: true }), /workspace_target_changed/)
+      await assert.rejects(worker.request('fairway.workflow.action', { id, target, action: 'startAutomatic' }), /workspace_target_changed/)
+      await assert.rejects(worker.request('fairway.launch', { id, target, task }), /workspace_target_changed/)
+    }
+    assert.deepEqual({ verifications, launches, artifacts, decisions }, { verifications: 0, launches: 0, artifacts: 0, decisions: 0 })
+  } finally { await worker.deactivate() }
 })
 test('native settings migrate once, share the panel configuration and preserve accounting', async () => {
   let api!: OrcaWorkerApi, launches = 0
@@ -122,10 +148,10 @@ test('turning execution off in native settings blocks a launch waiting on verifi
     'workspace.list': { workspaces: [{ id: 'synthetic', kind: 'folder', name: 'Synthetic', path: '/synthetic-project', branch: null, hostId: 'local' }], truncated: false }
   } })
   const worker = await mountWorker({ default: async (orca: OrcaWorkerApi) => { api = orca; await createWorker(runtime)(orca) } }, { host })
-  const plan: any = await worker.request('fairway.plan', { id: randomUUID(), task: 'Synthetic task', agent: 'codex' })
+  const plan: any = await worker.request('fairway.plan', { target: { id: 'synthetic', path: '/synthetic-project' }, id: randomUUID(), task: 'Synthetic task', agent: 'codex' })
   assert.equal((await worker.request('fairway.status') as any).lastPlan.id, plan.id)
   runtime.verify = async () => { await new Promise<void>(r => { unblock = r }); return { verified: true, source: 'synthetic' } }
-  const launching = worker.request('fairway.launch', { id: plan.id, task: 'Synthetic task' })
+  const launching = worker.request('fairway.launch', { target: { id: 'synthetic', path: '/synthetic-project' }, id: plan.id, task: 'Synthetic task' })
   while (!unblock) await new Promise(r => setImmediate(r))
   await api.settings.set('execution', false); unblock()
   await assert.rejects(launching, /plan_changed/); assert.equal(launches, 0)
@@ -141,14 +167,14 @@ test('workflow handlers connect synthetic analysis, cross-agent routing and guar
     'workspace.list': { workspaces: [{ id: 'synthetic', kind: 'folder', name: 'Synthetic', path: '/synthetic-project', branch: null, hostId: 'local' }], truncated: false }
   } })
   const worker = await mountWorker({ default: createWorker(runtime, undefined, { create: async () => '/synthetic-private/analysis.json', read: async () => raw }) }, { host })
-  const w: any = await worker.request('fairway.workflow.create', { task: 'Synthetic', profileId: 'standard' })
+  const w: any = await worker.request('fairway.workflow.create', { target: { id: 'synthetic', path: '/synthetic-project' }, task: 'Synthetic', profileId: 'standard' })
   raw = JSON.stringify({ ...JSON.parse(raw), coordinatorPlanId: w.coordinator.id })
-  await worker.request('fairway.workflow.action', { id: w.id, action: 'read' })
-  await worker.request('fairway.workflow.action', { id: w.id, action: 'approve' })
-  const planned: any = await worker.request('fairway.workflow.action', { id: w.id, action: 'route', stepId: 'check' })
+  await worker.request('fairway.workflow.action', { target: { id: 'synthetic', path: '/synthetic-project' }, id: w.id, action: 'read' })
+  await worker.request('fairway.workflow.action', { target: { id: 'synthetic', path: '/synthetic-project' }, id: w.id, action: 'approve' })
+  const planned: any = await worker.request('fairway.workflow.action', { target: { id: 'synthetic', path: '/synthetic-project' }, id: w.id, action: 'route', stepId: 'check' })
   assert.equal(planned.runs.check.plan.profile.agent, 'codex')
-  await assert.rejects(worker.request('fairway.workflow.action', { id: 'invalid', action: 'read' }), (e: unknown) => typeof e === 'object' && e !== null && (e as { code?: string }).code === 'invalid_workflow')
-  await assert.rejects(worker.request('fairway.workflow.action', { id: w.id, action: 'launch', stepId: 'check' }), /execution_disabled/)
+  await assert.rejects(worker.request('fairway.workflow.action', { target: { id: 'synthetic', path: '/synthetic-project' }, id: 'invalid', action: 'read' }), (e: unknown) => typeof e === 'object' && e !== null && (e as { code?: string }).code === 'invalid_workflow')
+  await assert.rejects(worker.request('fairway.workflow.action', { target: { id: 'synthetic', path: '/synthetic-project' }, id: w.id, action: 'launch', stepId: 'check' }), /execution_disabled/)
   assert.equal(launches, 0); assert.deepEqual(worker.refusals, []); await worker.deactivate()
 })
 test('explicit balance refresh is read-only, cached and cleared when the own key changes', async () => {

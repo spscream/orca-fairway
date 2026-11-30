@@ -6,7 +6,7 @@ import type { Status } from './protocol.ts'
 import type { Workflow } from './core/workflow.ts'
 import { locales, translate } from './core/i18n.ts'
 const example: Plan = { id: 'a'.repeat(36), profile: DEFAULT_CONFIG.profiles[0]!, reason: 'offline', confidence: null, createdAt: 1, expiresAt: 9999999999999, configHash: '', taskHash: '', workspaceHash: '', evidence: { verified: true, source: 'synthetic_metadata' }, costUsd: null, reservedMicrousd: 0, state: 'shadow', observedModel: null, observedEffort: null }
-function status(execution = false): Status { return { config: { ...DEFAULT_CONFIG, execution }, ledger: { calls: 0, reservedMicrousd: 0 }, keyPresent: false, workspace: 'synthetic', lastPlan: null, bridgePath: null, workflow: null, balance: null } }
+function status(execution = false): Status { return { config: { ...DEFAULT_CONFIG, execution }, ledger: { calls: 0, reservedMicrousd: 0 }, keyPresent: false, workspace: { id: 'synthetic', path: '/synthetic-project', name: 'Synthetic project' }, lastPlan: null, bridgePath: null, workflow: null, balance: null } }
 test('panel defaults to shadow and picking a profile never launches', async () => {
   let launches = 0
   const host = mockHost({ requests: { 'fairway.status': () => status(), 'fairway.plan': () => example, 'fairway.cancel': () => ({ cancelled: true }), 'fairway.launch': () => { launches++; return { ...example, state: 'submitted' } } } })
@@ -588,7 +588,7 @@ test('coordinator routing requires a separate brief and prepare never dispatches
     'fairway.status': () => ({ ...status(), config: { ...DEFAULT_CONFIG, live: true }, keyPresent: true }),
     'fairway.workflow.create': input => {
       prepares++
-      assert.deepEqual(input, { task: 'Synthetic full task', routingBrief: 'Synthetic brief' })
+      assert.deepEqual(input, { target: status().workspace, task: 'Synthetic full task', routingBrief: 'Synthetic brief' })
       return workflow
     },
     'fairway.workflow.action': () => { throw new Error('unexpected dispatch') },
@@ -615,11 +615,13 @@ test('running to result sends explicit authorization only on button press', asyn
   } })
   const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
   try {
+    const page = JSON.stringify(view.tree())
+    assert.ok(page.includes('Target workspace') && page.includes('Synthetic project') && page.includes('/synthetic-project'))
     assert.equal(view.find({ text: 'Run to result' })?.props.disabled, true)
     await view.type({ label: 'Coordinator task' }, 'Synthetic full task')
     assert.deepEqual(creations, [])
     await view.press({ text: 'Run to result' })
-    assert.deepEqual(creations, [{ task: 'Synthetic full task', profileId: DEFAULT_CONFIG.fallback, endToEnd: true }])
+    assert.deepEqual(creations, [{ target: status().workspace, task: 'Synthetic full task', profileId: DEFAULT_CONFIG.fallback, endToEnd: true }])
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })
@@ -648,5 +650,23 @@ test('the active section has an accessible name and diagnostics save only throug
     ])
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.refusals, [])
+  } finally { await view.unmount() }
+})
+
+test('a rejected executor report explains the field, byte limit, file and recovery action', async () => {
+  const workflow = auditedWorkflow('completed')
+  workflow.runs.two = { state: 'submitted', plan: { ...example, state: 'submitted' }, review: null, result: { path: '/synthetic-private/result.json', token: 'synthetic' } }
+  workflow.automatic = { state: 'paused', reason: 'result_invalid', configHash: 'synthetic', approvedHash: workflow.approvedHash!, expiresAt: Date.now() + 100000, dispatches: 2, limit: 2 }
+  const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(true), workflow,
+    reportCheck: { stepId: 'two', issue: { path: 'findings[0].summary', rule: 'bytes', actual: 514, limit: 512 } }
+  }) } })
+  const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
+  try {
+    const page = JSON.stringify(view.tree())
+    assert.ok(page.includes('findings[0].summary'))
+    assert.ok(page.includes('514 / 512 UTF-8'))
+    assert.ok(page.includes('/synthetic-private/result.json'))
+    assert.ok(page.includes('Ask the same executor to fix the report'))
+    assert.ok(view.find({ text: 'Continue automatically' }))
   } finally { await view.unmount() }
 })

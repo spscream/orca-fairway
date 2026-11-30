@@ -11,12 +11,16 @@ import type { Plan } from '../src/core/types.ts'
 const workspace = { id: 'synthetic', path: '/synthetic-project', host: 'local' as const }
 const plan = { profile: DEFAULT_CONFIG.profiles[0], dispatch: { kind: 'structured', handle: 'orca_session_id:synthetic-session' } } as Plan
 test('structured monitoring matches the exact local session, agent and workspace using safe argv', async () => {
-  let state = 'done', hostId = 'local'
+  let state = 'done', hostId = 'local', worktreeId = workspace.id
   const runtime = new NativeRuntime({ OPENROUTER_TOKEN: 'synthetic-private' }, async (_file, args, options) => {
     assert.deepEqual(args, ['agent', 'show', 'orca_session_id:synthetic-session', '--environment', 'local', '--json'])
     assert.equal(options.cwd, workspace.path); assert.equal(options.timeout, 5000); assert.equal(options.env.OPENROUTER_TOKEN, undefined)
-    return { code: 0, stdout: JSON.stringify({ ok: true, result: { orcaSessionId: 'synthetic-session', places: [{ agent: 'codex', hostId, worktreeId: workspace.id, state, lastAssistantMessage: 'private-output-marker' }] } }) }
+    return { code: 0, stdout: JSON.stringify({ ok: true, result: { orcaSessionId: 'synthetic-session', places: [{ agent: 'codex', hostId, worktreeId, state, lastAssistantMessage: 'private-output-marker' }] } }) }
   })
+  assert.equal(await runtime.observe(plan, workspace), 'done')
+  worktreeId = 'other-repo::' + workspace.path
+  assert.equal(await runtime.observe(plan, workspace), 'unknown')
+  worktreeId = 'folder:' + workspace.id
   assert.equal(await runtime.observe(plan, workspace), 'done')
   state = 'working'; assert.equal(await runtime.observe(plan, workspace), 'working')
   state = 'waiting'; assert.equal(await runtime.observe(plan, workspace), 'blocked')

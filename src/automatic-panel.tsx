@@ -34,6 +34,18 @@ export function automaticPanel(s: Status | null, action: (action: WorkflowAction
   const recordedCause = a?.reason === 'routing_failed' ? storedRoutingFailure(w) : a?.reason
   const cause = (recordedCause === 'budget_exhausted' && allowance.sufficient) || (recordedCause === 'checks_failed' && !hasSubmitted) ? 'paused' : recordedCause
   const blocked = w.analysis.questions.length > 0 || w.analysis.sources.some(source => source.status !== 'read') || Object.values(w.runs).some(run => ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(run.state))
+  const reportCheck = s?.reportCheck
+  const issue = reportCheck?.issue
+  const reportRules = {
+    bytes: 'Text is too long.',
+    items: 'Wrong number of items.',
+    missing: 'The file or required field is missing.',
+    binding: 'The identifier does not match this run.',
+    format: 'The field has an invalid value or type.',
+    json: 'The file is not valid JSON.',
+    unreadable: 'The report file could not be read safely.',
+    unexpected_fields: 'The report contains unexpected fields.',
+  } as const
   return <Card title={t('Automatic execution')}>
     <Stack gap="sm">
       <Badge tone={a?.state === 'paused' ? 'warning' : 'neutral'}>{w.analysis.steps.filter(step => w.runs[step.id]?.state === 'completed').length} / {w.analysis.steps.length}</Badge>
@@ -43,7 +55,17 @@ export function automaticPanel(s: Status | null, action: (action: WorkflowAction
       {!running && budgetBlocked ? <Text tone="warning">{t(automaticMessages.budget_exhausted)}</Text> : null}
       {!running && keyBlocked && cause !== 'missing_key' ? <Text tone="warning">{t('Save an OpenRouter key in Settings.')}</Text> : null}
       {a?.failureStage ? <Code>{a.failureStage} / {a.reason} / {w.id}</Code> : null}
-      {cause && !(budgetBlocked && cause === 'budget_exhausted') ? <Text tone="warning">{t(automaticMessages[cause])}</Text> : null}
+      {cause && !reportCheck && !(budgetBlocked && cause === 'budget_exhausted') ? <Text tone="warning">{t(automaticMessages[cause])}</Text> : null}
+      {reportCheck ? <Stack gap="xs">
+        {issue ? <>
+          <Text tone="warning">{reportCheck.stepId} · {issue.path} · {t(reportRules[issue.rule])}
+            {issue.rule === 'bytes' ? ` ${issue.actual} / ${issue.limit} UTF-8`
+              : issue.rule === 'items' ? ` ${issue.actual} / ${issue.min}–${issue.limit}` : ''}
+          </Text>
+          <Code block>{w.runs[reportCheck.stepId]?.result?.path}</Code>
+          <Text>{t('Ask the same executor to fix the report in its Orca chat, or edit the file. Keep the run identifiers and evidence. Then continue automatically.')}</Text>
+        </> : <Text>{t('The report passes validation. Continue automatically.')}</Text>}
+      </Stack> : null}
       {!complete ? <>
         {!running ? <Text muted>{t('Running approves this analysis and authorizes the remaining steps in this workspace.')}</Text> : null}
         <Text muted>{t('Executor reports are accepted automatically after Orca confirms completion; this is not independent verification.')}</Text>

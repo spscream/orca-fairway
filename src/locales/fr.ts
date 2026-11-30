@@ -1,5 +1,17 @@
 import type { Message } from './en.ts'
 export default {
+  "Text is too long.": "Le texte est trop long.",
+  "Wrong number of items.": "Le nombre d’éléments est incorrect.",
+  "The file or required field is missing.": "Le fichier ou un champ obligatoire manque.",
+  "The identifier does not match this run.": "L’identifiant ne correspond pas à cette exécution.",
+  "The field has an invalid value or type.": "La valeur ou le type du champ est incorrect.",
+  "The file is not valid JSON.": "Le fichier ne contient pas de JSON valide.",
+  "The report file could not be read safely.": "Le rapport n’a pas pu être lu de manière sûre.",
+  "The report contains unexpected fields.": "Le rapport contient des champs inattendus.",
+  "Ask the same executor to fix the report in its Orca chat, or edit the file. Keep the run identifiers and evidence. Then continue automatically.": "Demandez au même agent de corriger le rapport dans son chat Orca, ou modifiez le fichier. Conservez les identifiants et les preuves. Puis reprenez automatiquement.",
+  "The report passes validation. Continue automatically.": "Le rapport est valide. Reprenez automatiquement.",
+  "Target workspace": "Espace de travail cible",
+  "The workspace changed. Confirm the displayed workspace and try again.": "L’espace de travail a changé. Vérifiez celui qui est affiché et réessayez.",
   "Run to result": "Exécuter jusqu’au résultat",
   "Preparing the plan automatically.": "Le plan est préparé automatiquement.",
   "The automatic correction limit was reached.": "La limite de corrections automatiques est atteinte.",

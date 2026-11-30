@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.2
+
+- Display the target workspace on the Task and Workflow tabs. Reject stale requests and use an exact Orca workspace selector for dispatch.
+- Allow up to 512 UTF-8 bytes per executor summary and finding summary while keeping the 8 KiB report limit.
+- Explain rejected reports by field, identify their file, and show recovery instructions. Preserve confirmed turn completion so a corrected report can be accepted after the session disappears.
+
 ## 0.9.1
 
 - Write new workflow analysis and executor reports inside the selected workspace so sandboxed agents can report results without broader permissions. Keep the original paths for saved workflows.

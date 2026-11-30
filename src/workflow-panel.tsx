@@ -4,6 +4,7 @@ import { automaticMessages, automaticPanel } from './automatic-panel.tsx'
 import { t } from './ui-i18n.ts'
 import { atom, Badge, Button, Callout, Code, Collapsible, Spinner, Input, plugin, read, Row, Select, set, Stack, Text, Textarea } from 'orca'
 import { bytes, displayState, textLimitWarning } from './ui-presentation.ts'
+import { knownErrorCode } from './core/ui-errors.ts'
 import type { Message } from './core/i18n.ts'
 import type { Status, WorkflowAction } from './protocol.ts'
 import type { Workflow, AnalysisIssue } from './core/workflow.ts'
@@ -21,6 +22,7 @@ export function reconcileWorkflow(w: Workflow | null): void {
 export function clearWorkflowDrafts(): void { set(task, ''); set(review, {}); set(coordinatorProfile, ''); set(coordinatorBrief, '') }
 export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, error: (e: unknown) => void, openSettings?: () => void) {
   const w = s?.workflow, waiting = read(pending)
+  const target = s?.workspace
   const profile = read(coordinatorProfile) || s?.config.fallback || ''
   const useJev = profile === '@jev'
   const taskWarning = textLimitWarning(read(task), COORDINATOR_TASK_BYTES)
@@ -34,8 +36,9 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
   const canPrepare = !waiting && !!s?.workspace && !!profile && !!read(task).trim() && bytes(read(task)) <= COORDINATOR_TASK_BYTES &&
     (!useJev || !!read(coordinatorBrief).trim() && bytes(read(coordinatorBrief)) <= ROUTING_BRIEF_BYTES)
   const prepare = (endToEnd?: true) => {
+    if (!target) return
     set(operation, endToEnd ? 'Run to result' : 'Prepare analysis')
-    const input = useJev ? { task: read(task), routingBrief: read(coordinatorBrief) } : { task: read(task), profileId: profile }
+    const input = useJev ? { target, task: read(task), routingBrief: read(coordinatorBrief) } : { target, task: read(task), profileId: profile }
     return perform(() => plugin.request('fairway.workflow.create', endToEnd ? { ...input, endToEnd } : input))
   }
   const currentState = currentStep ? w?.runs[currentStep.id]?.state : null
@@ -47,13 +50,18 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
     try { changed(await fn()) } catch (e) { error(e) } finally { set(pending, false) }
   }
   const action = (action: WorkflowAction, stepId?: string) => perform(async () => {
+    if (!target) throw new Error('local_workspace_required')
     set(validation, null)
     const labels: Partial<Record<WorkflowAction, Message>> = { startAutomatic: 'Run plan automatically', pauseAutomatic: 'Pause automatic execution', refreshCoordinator: 'Refresh coordinator profile', launchCoordinator: 'Launch coordinator through Orca', read: 'Read coordinator analysis', approve: 'Approve analysis and workflow', route: 'Select profile', launch: 'Launch through Orca', review: 'Reviewed result:', cancel: 'Close workflow' }
     set(operation, labels[action] ?? 'Working')
     if (action === 'launch' || action === 'launchCoordinator') set(uncertain, { workflowId: w!.id, ...(stepId ? { stepId } : {}) })
     let result: Workflow
-    try { result = await plugin.request('fairway.workflow.action', { id: w!.id, action, ...(stepId === undefined ? {} : { stepId }), ...(action === 'review' ? { review: read(review)[w!.id + ':' + stepId] ?? '' } : {}) }, { timeoutMs: 60_000 }) }
+    try { result = await plugin.request('fairway.workflow.action', { id: w!.id, target, action, ...(stepId === undefined ? {} : { stepId }), ...(action === 'review' ? { review: read(review)[w!.id + ':' + stepId] ?? '' } : {}) }, { timeoutMs: 60_000 }) }
     catch (e) {
+      if (knownErrorCode(e, new Set(['workspace_target_changed']))) {
+        if (action === 'launch' || action === 'launchCoordinator') set(uncertain, null)
+        throw e
+      }
       if (action === 'startAutomatic' || action === 'pauseAutomatic') {
         try { const next = await plugin.request('fairway.status'); const expected = action === 'startAutomatic' ? 'running' : 'paused'; if (next.workflow?.id === w!.id && next.workflow.automatic?.state === expected) return next.workflow } catch { /* Keep the original safe error. */ }
       }
@@ -62,7 +70,7 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
         try { const next = await plugin.request('fairway.status'); if (next.workflow) { reconcileWorkflow(next.workflow); changed(next.workflow) } } catch { /* Remain blocked until inspected. */ }
       }
       if (action === 'read') {
-        try { const check = await plugin.request('fairway.workflow.inspect', { id: w!.id }); set(validation, check.issue ?? null) } catch { /* Keep the original safe error. */ }
+        try { const check = await plugin.request('fairway.workflow.inspect', { id: w!.id, target }); set(validation, check.issue ?? null) } catch { /* Keep the original safe error. */ }
       }
       throw e
     }
@@ -72,6 +80,7 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
   })
   return <Stack gap="md">
     <Callout title={t("Analyze first, then select agents")}><Text>{t("The coordinator reads documentation and clarifies the task. After you approve the analysis, Fairway selects a profile for each subtask. Preparation and selection never start agents.")}</Text></Callout>
+    {target ? <Text>{t('Target workspace')} · {target.name} · {target.path}</Text> : s ? <Text tone="warning">{t('Open a local Orca workspace.')}</Text> : null}
     {waiting ? <Spinner label={t(read(operation))} /> : null}
     {!waiting && (locked || w?.coordinator.state === 'dispatch_unknown' || Object.values(w?.runs ?? {}).some(run => run.state === 'dispatch_unknown')) ? <Callout tone="warning" title={t("The dispatch outcome is unknown. Further dispatch and dependent steps are blocked. Inspect Orca.")} /> : null}
     {!w || w.cancelled || finished ? <Stack gap="sm">

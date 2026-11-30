@@ -133,6 +133,10 @@ test('safe argv preserves hostile text, native Cursor alias and strips JEV crede
   const args = launchArgs(DEFAULT_CONFIG.profiles[0]!, task, workspace)
   assert.equal(args[args.indexOf('--prompt') + 1], 'Task submitted through Fairway for Orca:\n' + task)
   assert.equal(args.filter(x => x === '--model').length, 1)
+  assert.equal(args[args.indexOf('--worktree') + 1], 'folder:synthetic')
+  const worktree = { ...workspace, id: 'another-repo::' + workspace.path }
+  const argv = launchArgs(DEFAULT_CONFIG.profiles[0]!, task, worktree)
+  assert.equal(argv[argv.indexOf('--worktree') + 1], 'id:' + worktree.id)
   const cursor = { ...DEFAULT_CONFIG.profiles[0]!, agent: 'cursor' as const, model: 'gpt-native-high', effort: null }
   assert.ok(!launchArgs(cursor, task, workspace).includes('--effort'))
   assert.deepEqual(childEnvironment({ OPENROUTER_TOKEN: 'synthetic', OPENROUTER_API_KEY: 'synthetic', PATH: 'safe' }), { PATH: 'safe' })

@@ -20,8 +20,14 @@ export function childEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export function orcaExecutable(env: NodeJS.ProcessEnv, platform = process.platform): string {
   return env.ORCA_CLI_COMMAND || (env.ORCA_DEV_REPO_ROOT ? 'orca-dev' : platform === 'linux' ? 'orca-ide' : 'orca')
 }
+function workspaceSelector(workspace: Workspace): string {
+  if (workspace.id.endsWith('::' + workspace.path)) return 'id:' + workspace.id
+  const folderId = workspace.id.replace(/^folder:/, '')
+  requireThat(/^[a-zA-Z0-9_-]+$/.test(folderId), 'invalid_workspace')
+  return 'folder:' + folderId
+}
 export function launchArgs(profile: Profile, task: string, workspace: Workspace): string[] {
-  const args = ['agent', 'launch', '--environment', 'local', '--agent', profile.agent, '--worktree', 'path:' + workspace.path, '--model', profile.model]
+  const args = ['agent', 'launch', '--environment', 'local', '--agent', profile.agent, '--worktree', workspaceSelector(workspace), '--model', profile.model]
   if (profile.effort !== null) args.push('--effort', profile.effort)
   args.push('--prompt', 'Task submitted through Fairway for Orca:\n' + task, '--json')
   return args
@@ -113,7 +119,9 @@ export class NativeRuntime implements Runtime {
       const response = await this.run(orcaExecutable(this.env), ['agent', 'show', 'orca_session_id:' + id, '--environment', 'local', '--json'], options)
       const value = parseJson(response.stdout)
       if (!record(value) || value.ok !== true || !record(value.result) || value.result.orcaSessionId !== id || !Array.isArray(value.result.places)) return 'unknown'
-      const places = value.result.places.filter((p: unknown) => record(p) && p.agent === plan.profile.agent && p.hostId === 'local' && (p.worktreeId === workspace.id || (typeof p.worktreeId === 'string' && p.worktreeId.endsWith('::' + workspace.path))))
+      const selector = workspaceSelector(workspace)
+      const places = value.result.places.filter((p: unknown) => record(p) && p.agent === plan.profile.agent && p.hostId === 'local' &&
+        (p.worktreeId === workspace.id || (selector.startsWith('folder:') && (p.worktreeId === selector || p.worktreeId === selector.slice(7)))))
       if (places.length !== 1 || !record(places[0])) return 'unknown'
       return places[0].state === 'done' ? 'done' : places[0].state === 'working' ? 'working' : ['blocked', 'waiting'].includes(String(places[0].state)) ? 'blocked' : 'unknown'
     } catch { return 'unknown' }

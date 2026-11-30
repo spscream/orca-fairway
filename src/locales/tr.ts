@@ -1,5 +1,17 @@
 import type { Message } from './en.ts'
 export default {
+  "Text is too long.": "Metin çok uzun.",
+  "Wrong number of items.": "Öğe sayısı yanlış.",
+  "The file or required field is missing.": "Dosya veya zorunlu alan eksik.",
+  "The identifier does not match this run.": "Kimlik bu çalıştırmayla eşleşmiyor.",
+  "The field has an invalid value or type.": "Alanın değeri veya türü geçersiz.",
+  "The file is not valid JSON.": "Dosya geçerli JSON içermiyor.",
+  "The report file could not be read safely.": "Rapor dosyası güvenli şekilde okunamadı.",
+  "The report contains unexpected fields.": "Rapor beklenmeyen alanlar içeriyor.",
+  "Ask the same executor to fix the report in its Orca chat, or edit the file. Keep the run identifiers and evidence. Then continue automatically.": "Aynı ajandan Orca sohbetinde raporu düzeltmesini iste veya dosyayı düzenle. Çalıştırma kimliklerini ve kanıtları koru. Ardından otomatik olarak devam et.",
+  "The report passes validation. Continue automatically.": "Rapor doğrulamayı geçti. Otomatik olarak devam et.",
+  "Target workspace": "Hedef çalışma alanı",
+  "The workspace changed. Confirm the displayed workspace and try again.": "Çalışma alanı değişti. Gösterilen çalışma alanını doğrulayıp yeniden deneyin.",
   "Run to result": "Sonuca kadar çalıştır",
   "Preparing the plan automatically.": "Plan otomatik hazırlanıyor.",
   "The automatic correction limit was reached.": "Otomatik düzeltme sınırına ulaşıldı.",

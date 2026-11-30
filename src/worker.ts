@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { parseJson } from './core/json.ts'
 import { withDiskLedger } from './core/ledger-store.ts'
 import { diagnosticExport } from './core/diagnostics.ts'
-import { Engine } from './core/engine.ts'
+import { digest, Engine } from './core/engine.ts'
 import { NativeRuntime } from './core/runtime.ts'
 import { DEFAULT_CONFIG, record, requireThat, RouterError, validateConfig } from './core/config.ts'
 import { preferences, withPreferences } from './core/preferences.ts'
@@ -16,7 +16,7 @@ import { Automatic } from './core/automatic.ts'
 import { Balances, type BalanceTransport } from './core/balance.ts'
 import { savedPlan } from './core/saved-plan.ts'
 import type { Runtime, Store, Workspace, Transport } from './core/types.ts'
-import type { Status } from './protocol.ts'
+import type { Status, WorkspaceTarget } from './protocol.ts'
 let stop: (() => Promise<void>) | null = null
 export async function deactivate(): Promise<void> { await stop?.(); stop = null }
 export function createWorker(runtime: Runtime = new NativeRuntime(), transport?: Transport, artifacts: Artifacts = new PrivateArtifacts(join(homedir(), '.config', 'fairway-for-orca', 'workflows')), balanceRequest?: BalanceTransport, ledgerDirectory?: string) {
@@ -58,21 +58,35 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
     }, 5000)
     timer.unref()
     stop = async () => { disposed = true; clearInterval(timer); await automatic.pause('interrupted').catch(() => {}); settingsChanged.dispose(); engine.cancelAll(); balances.invalidate(); await bridgeChange; await bridge?.close(); bridge = null }
-    const workspace = async (): Promise<Workspace | null> => {
+    const workspace = async () => {
       const context = await orca.host.call('workspace.readContext')
       if (!context?.workspaceId) return null
       const list = await orca.host.call('workspace.list')
       requireThat(!list.truncated, 'workspace_list_truncated')
-      const row = list.workspaces.find(w => w.id === context.workspaceId)
+      const matches = list.workspaces.filter(w => w.id === context.workspaceId)
+      requireThat(matches.length <= 1, 'workspace_ambiguous')
+      const row = matches[0]
       // Host API 1.10 documents null for local project-group folders.
       if (!row || !(row.hostId === 'local' || (row.kind === 'folder' && row.hostId === null))) return null
-      return { id: row.id, path: row.path, host: 'local' }
+      return { id: row.id, path: row.path, name: row.name || context.displayName || row.id }
+    }
+    const confirmWorkspace = async (target: WorkspaceTarget): Promise<Workspace> => {
+      const current = await workspace()
+      requireThat(record(target) && current && target.id === current.id && target.path === current.path, 'workspace_target_changed')
+      requireThat((await orca.host.call('workspace.readContext'))?.workspaceId === current.id, 'workspace_target_changed')
+      return { id: current.id, path: current.path, host: 'local' }
     }
     const status = async (): Promise<Status> => {
       const w = await workspace()
       const config = await engine.config(), stored = await store.get('lastPlan')
       const lastPlan = stored == null ? null : savedPlan(stored)
-      return { config, ledger: await engine.ledger(), keyPresent: !!await orca.secrets.get('openrouter'), workspace: w?.id ?? null, lastPlan: lastPlan && await engine.isCurrent(lastPlan, config) ? lastPlan : null, bridgePath: bridge?.path ?? null, workflow: w ? await workflows.current(w) : null, balance: balances.cached() }
+      const scopedPlan = w && lastPlan?.workspaceHash === digest({ id: w.id, path: w.path, host: 'local' }) ? lastPlan : null
+      const workflow = w ? await workflows.current({ id: w.id, path: w.path, host: 'local' }) : null
+      const auto = workflow?.automatic
+      const reportStep = workflow && !workflow.cancelled && auto?.state === 'paused' && ['result_invalid', 'result_missing'].includes(auto.reason ?? '')
+        ? Object.keys(workflow.runs).find(id => workflow.runs[id]?.state === 'submitted' && workflow.runs[id]?.result) : undefined
+      const reportCheck = workflow && reportStep ? { stepId: reportStep, issue: await workflows.reportIssue(workflow, reportStep) } : undefined
+      return { config, ledger: await engine.ledger(), keyPresent: !!await orca.secrets.get('openrouter'), workspace: w, lastPlan: scopedPlan && await engine.isCurrent(scopedPlan, config) ? scopedPlan : null, bridgePath: bridge?.path ?? null, workflow, balance: balances.cached(), ...(reportCheck ? { reportCheck } : {}) }
     }
     // Errors expose only fixed codes, never exception strings, task text or child output.
     const safe = <T, R>(action: (input: T) => Promise<R>) => async (input: T): Promise<R> => {
@@ -83,17 +97,17 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
     }
     orca.panels.handle('fairway.status', safe(status))
     orca.panels.handle('fairway.balance', safe(() => balances.refresh()))
-    orca.panels.handle('fairway.workflow.inspect', safe(async ({ id }) => {
-      const w = await workspace(); requireThat(w, 'local_workspace_required')
+    orca.panels.handle('fairway.workflow.inspect', safe(async ({ id, target }) => {
+      const w = await confirmWorkspace(target)
       return workflows.inspect(id, w)
     }))
-    orca.panels.handle('fairway.workflow.create', safe(async ({ task, profileId, routingBrief, endToEnd }) => {
-      const w = await workspace(); requireThat(w, 'local_workspace_required')
+    orca.panels.handle('fairway.workflow.create', safe(async ({ target, task, profileId, routingBrief, endToEnd }) => {
+      const w = await confirmWorkspace(target)
       requireThat(endToEnd === undefined || endToEnd === true, 'invalid_request')
       return endToEnd ? automatic.startFromTask(task, profileId, w, routingBrief) : workflows.create(task, profileId, w, routingBrief)
     }))
-    orca.panels.handle('fairway.workflow.action', safe(async ({ id, action, stepId, review }) => {
-      const w = await workspace(); requireThat(w, 'local_workspace_required')
+    orca.panels.handle('fairway.workflow.action', safe(async ({ target, id, action, stepId, review }) => {
+      const w = await confirmWorkspace(target)
       if (action === 'launchCoordinator') return workflows.launchCoordinator(id, w)
       if (action === 'refreshCoordinator') return workflows.refreshCoordinator(id, w)
       if (action === 'read') return workflows.read(id, w)
@@ -124,13 +138,13 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
       await store.set('lastPlan', null)
       return { present: !!key }
     }))
-    orca.panels.handle('fairway.plan', safe(async ({ id, task, agent }) => {
-      const w = await workspace(); requireThat(w, 'local_workspace_required')
+    orca.panels.handle('fairway.plan', safe(async ({ target, id, task, agent }) => {
+      const w = await confirmWorkspace(target)
       const plan = await engine.plan(task, agent, w, id); await store.set('lastPlan', plan); return plan
     }))
     orca.panels.handle('fairway.cancel', safe(async ({ id }) => { await engine.cancel(id); return { cancelled: true as const } }))
-    orca.panels.handle('fairway.launch', safe(async ({ id, task }) => {
-      const w = await workspace(); requireThat(w, 'local_workspace_required')
+    orca.panels.handle('fairway.launch', safe(async ({ target, id, task }) => {
+      const w = await confirmWorkspace(target)
       const plan = await engine.launch(id, task, w); await store.set('lastPlan', plan); return plan
     }))
     orca.panels.handle('fairway.bridge', safe(({ enabled }) => {

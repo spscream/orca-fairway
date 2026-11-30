@@ -1,5 +1,17 @@
 import type { Message } from './en.ts'
 export default {
+  "Text is too long.": "文本过长。",
+  "Wrong number of items.": "项目数量不正确。",
+  "The file or required field is missing.": "文件或必填字段缺失。",
+  "The identifier does not match this run.": "标识符与本次运行不匹配。",
+  "The field has an invalid value or type.": "字段的值或类型无效。",
+  "The file is not valid JSON.": "文件不是有效的 JSON。",
+  "The report file could not be read safely.": "无法安全读取报告文件。",
+  "The report contains unexpected fields.": "报告包含意外字段。",
+  "Ask the same executor to fix the report in its Orca chat, or edit the file. Keep the run identifiers and evidence. Then continue automatically.": "请在同一代理的 Orca 聊天中要求修正报告，或编辑文件。保留运行标识符和证据，然后继续自动执行。",
+  "The report passes validation. Continue automatically.": "报告已通过验证。请继续自动执行。",
+  "Target workspace": "目标工作区",
+  "The workspace changed. Confirm the displayed workspace and try again.": "工作区已更改。请确认显示的工作区后重试。",
   "Run to result": "运行至结果",
   "Preparing the plan automatically.": "正在自动准备计划。",
   "The automatic correction limit was reached.": "已达到自动修正上限。",

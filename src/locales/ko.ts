@@ -1,5 +1,17 @@
 import type { Message } from './en.ts'
 export default {
+  "Text is too long.": "텍스트가 너무 깁니다.",
+  "Wrong number of items.": "항목 수가 잘못되었습니다.",
+  "The file or required field is missing.": "파일 또는 필수 필드가 없습니다.",
+  "The identifier does not match this run.": "식별자가 이 실행과 일치하지 않습니다.",
+  "The field has an invalid value or type.": "필드의 값 또는 유형이 잘못되었습니다.",
+  "The file is not valid JSON.": "파일이 올바른 JSON이 아닙니다.",
+  "The report file could not be read safely.": "보고서 파일을 안전하게 읽을 수 없습니다.",
+  "The report contains unexpected fields.": "보고서에 예상하지 않은 필드가 있습니다.",
+  "Ask the same executor to fix the report in its Orca chat, or edit the file. Keep the run identifiers and evidence. Then continue automatically.": "같은 에이전트의 Orca 채팅에서 보고서 수정을 요청하거나 파일을 수정하세요. 실행 식별자와 증거를 유지한 뒤 자동 실행을 재개하세요.",
+  "The report passes validation. Continue automatically.": "보고서 검증을 통과했습니다. 자동 실행을 재개하세요.",
+  "Target workspace": "대상 작업 공간",
+  "The workspace changed. Confirm the displayed workspace and try again.": "작업 공간이 변경되었습니다. 표시된 작업 공간을 확인한 후 다시 시도하세요.",
   "Run to result": "결과까지 실행",
   "Preparing the plan automatically.": "계획을 자동으로 준비하고 있습니다.",
   "The automatic correction limit was reached.": "자동 수정 한도에 도달했습니다.",

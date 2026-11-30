@@ -130,7 +130,7 @@ test('step reports require bounded exact identifiers, checks and text', async ()
   const f = fixture(), id = await f.create(); await f.automatic.start(id, workspace); await f.automatic.tick()
   const value = await f.report(id), run = (await f.flows.get(id, workspace)).runs.first!
   assert.equal(validateStepResult(value, id, 'first', run).status, 'completed')
-  for (const overrides of [{ extra: true }, { planId: 'wrong' }, { checks: [] }, { summary: 'я'.repeat(81) }, { questions: Array(5).fill('Synthetic') }]) assert.throws(() => validateStepResult({ ...value, ...overrides }, id, 'first', run), /invalid_step_result/)
+  for (const overrides of [{ extra: true }, { planId: 'wrong' }, { checks: [] }, { summary: 'я'.repeat(257) }, { questions: Array(5).fill('Synthetic') }]) assert.throws(() => validateStepResult({ ...value, ...overrides }, id, 'first', run), /invalid_step_result/)
 })
 test('shadow mode and unknown dispatches cannot authorize or restart automatic execution', async () => {
   const shadow = fixture({ execution: false }), shadowId = await shadow.create()
@@ -244,7 +244,7 @@ test('version two report findings are strictly bounded and bound to the original
   const f = fixture(), id = await f.create(); await f.automatic.start(id, workspace); await f.automatic.tick()
   const value = await f.report(id, 'first', { version: 2, findings: [] }), run = (await f.flows.get(id, workspace)).runs.first!
   const finding = { severity: 'P0', summary: 'Synthetic finding', evidence: 'Synthetic evidence' }
-  for (const overrides of [{ findings: undefined }, { findings: Array(9).fill(finding) }, { findings: [{ ...finding, severity: ['P0'] }] }, { findings: [{ ...finding, summary: 'я'.repeat(81) }] }, { findings: [{ ...finding, evidence: 'x'.repeat(401) }] }, { findings: [{ ...finding, command: 'synthetic' }] }, { token: 'wrong' }, { status: ['completed'] }, { version: 3 }]) assert.throws(() => validateStepResult({ ...value, ...overrides }, id, 'first', run), /invalid_step_result/)
+  for (const overrides of [{ findings: undefined }, { findings: Array(9).fill(finding) }, { findings: [{ ...finding, severity: ['P0'] }] }, { findings: [{ ...finding, summary: 'я'.repeat(257) }] }, { findings: [{ ...finding, evidence: 'x'.repeat(401) }] }, { findings: [{ ...finding, command: 'synthetic' }] }, { token: 'wrong' }, { status: ['completed'] }, { version: 3 }]) assert.throws(() => validateStepResult({ ...value, ...overrides }, id, 'first', run), /invalid_step_result/)
 })
 
 test('a long dependent validation task with a report contract can route and launch without the short-description limit', async () => {
@@ -495,5 +495,32 @@ test('new correction steps respect the remaining JEV allowance before routing', 
   assert.equal(paused.automatic?.reason, 'budget_exhausted')
   assert.equal(paused.runs.fairway_fix_1?.state, 'waiting')
   assert.equal(f.launches, 2)
+  assert.equal(f.decisions, 1)
+})
+
+test('report diagnostics identify the offending field and a corrected report resumes after Orca loses the session', async () => {
+  const f = fixture(), id = await f.create()
+  await f.automatic.start(id, workspace)
+  await f.automatic.tick()
+  const findings = [{ severity: 'P2', summary: 'я'.repeat(257), evidence: 'Synthetic evidence.' }]
+  await f.report(id, 'first', { version: 2, summary: 'я'.repeat(256), findings })
+  f.observed = 'done'
+  const paused = (await f.automatic.tick())!
+  assert.equal(paused.automatic?.reason, 'result_invalid')
+  assert.equal(paused.runs.first?.turnEnded, true)
+  assert.deepEqual(await f.flows.reportIssue(paused, 'first'), { path: 'findings[0].summary', rule: 'bytes', actual: 514, limit: 512 })
+  assert.equal(paused.runs.second?.state, 'waiting')
+  findings[0]!.summary = 'я'.repeat(256)
+  await f.report(id, 'first', { version: 2, summary: 'я'.repeat(256), findings })
+  assert.equal(await f.flows.reportIssue(paused, 'first'), null)
+  f.observed = 'unknown'
+  const restarted = f.restart()
+  await restarted.automatic.recover()
+  await restarted.automatic.start(id, workspace)
+  const recovered = (await restarted.automatic.tick())!
+  assert.equal(recovered.runs.first?.state, 'completed')
+  assert.equal(Buffer.byteLength(recovered.runs.first!.review!), 512)
+  assert.equal((await restarted.flows.get(id, workspace)).runs.first?.state, 'completed')
+  assert.equal(f.launches, 1)
   assert.equal(f.decisions, 1)
 })
