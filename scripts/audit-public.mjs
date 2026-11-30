@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { lstatSync, readFileSync } from 'node:fs'
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean)
-const roots = new Set(['.gitignore', '.gitattributes', 'orca-plugin.json', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.core.json', 'README.md', 'REPORT.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md'])
+const roots = new Set(['.gitignore', '.gitattributes', 'orca-plugin.json', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.core.json', 'README.md', 'AGENTS.md', 'REPORT.md', 'LICENSE', 'SECURITY.md', 'CHANGELOG.md'])
 const folders = ['src/', 'test/', 'adapters/', 'scripts/', 'docs/', '.github/', 'assets/']
 const patterns = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,

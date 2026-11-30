@@ -120,6 +120,8 @@ Audit storage keeps 200 metadata events; **Audit log** displays the latest 20. N
 
 ## Development
 
+Maintain repository documentation, release notes, and verification reports in English. User-facing translations live in `src/locales/`.
+
 ```sh
 npm ci --ignore-scripts
 npm test
