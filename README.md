@@ -13,7 +13,7 @@ An Orca plugin that uses JEV to select an allowlisted **agent + model + effort**
 Requires **Orca 1.4.265+**. Development requires **Node.js 22+**. There are no runtime dependencies or build steps: Orca loads TypeScript directly.
 
 ```sh
-orca plugin install spscream/orca-fairway@v0.10.0 --json
+orca plugin install spscream/orca-fairway@v0.10.1 --json
 ```
 
 The first command reports `approval_required` and lists the requested access. Review it, then run the exact command Orca provides with its `--approve` fingerprint. Installation does not run `npm install` or enable paid requests. On Linux outside an Orca terminal, use `orca-ide` rather than the system screen reader named `orca`. No additional catalog is required.
@@ -66,15 +66,15 @@ The panel's **Settings** tab contains the same preferences and a profile editor.
 3. Select an effort for Codex or Pi. Choose an exact alias for Cursor or an exact Go model for OpenCode.
 4. Describe when JEV should choose the profile.
 5. For Pi, confirm the pair after checking it yourself. Changing its model or effort clears confirmation.
-6. Choose a **Fallback profile** and save. Deleting the fallback selects the first remaining profile.
-
-![Fairway settings, upper section](assets/settings-dark.png)
+6. To change the fallback, open the desired profile, select **Use as fallback**, and save. Deleting the fallback selects the first remaining profile.
 
 The masked key field saves separately to Orca secret storage, never ordinary settings. Saving a dirty form replaces native settings with the displayed values. **Discard changes** reloads current values.
 
 New installations use `gpt-6.2-sol · low` for `routine`, `gpt-6.2-sol · medium` for `standard`, and `gpt-6.2-astra · high` for `deep`. In existing installations, choose **Update built-in profiles to Codex 6.2**, then **Save settings** to replace matching legacy pairs. You can edit custom pairs individually.
 
-Use **Profile template** and **Add template** to add candidates for debugging, deep review, UI implementation, bounded coding, or tool-driven work. Templates stay in the draft until you save. For the Pi template, fill in a `provider/model` from `pi --list-models`, choose its thinking effort, and confirm the pair before dispatch. OpenCode Go uses a model already configured in OpenCode. On the **Task** tab, **Let JEV choose** compares all configured agents when JEV is enabled. A workflow step compares only profiles whose agents are allowed for that step.
+Select a profile by name to edit it. The list shows the agent, model, effort, and current fallback. Select **Use as fallback** in a profile's editor to change the fallback. Expand **Profile templates** to add a candidate for debugging, deep review, UI implementation, bounded coding, or tool-driven work. A new template opens in the editor and joins the routing candidates after you select **Save settings**.
+
+For the Pi template, fill in a `provider/model` from `pi --list-models`, choose its thinking effort, and confirm the pair before dispatch. OpenCode Go uses a model already configured in OpenCode. On the **Task** tab, **Let JEV choose** compares all configured agents when JEV is enabled. A workflow step compares only profiles whose agents are allowed for that step.
 
 In Settings, assign each profile a **Profile level** or leave it **Unranked**. Legacy profiles remain unranked; levels are never inferred from model names. Save explicitly. Levels apply only below confidence 0.6 and do not claim measured model quality.
 

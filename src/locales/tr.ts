@@ -1,7 +1,9 @@
 import type { Message } from './en.ts'
 export default {
-  "Profile template": "Profil şablonu",
-  "Select a profile template": "Profil şablonu seçin",
+  "Profile templates": "Profil şablonları",
+  "Use as fallback": "Yedek profil olarak kullan",
+  "You have unsaved settings.": "Kaydedilmemiş ayarlar var.",
+  "Fallback is the default when JEV is off and can be used when confidence is low.": "JEV kapalıyken yedek profil varsayılandır ve güven düşük olduğunda da kullanılabilir.",
   "Add template": "Şablon ekle",
   "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode tam bir opencode-go/model kimliği gerektirir ve modelin varsayılan akıl yürütme düzeyini kullanır.",
   "Text is too long.": "Metin çok uzun.",

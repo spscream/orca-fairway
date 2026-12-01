@@ -1,6 +1,8 @@
 export const en = {
-  "Profile template": "Profile template",
-  "Select a profile template": "Select a profile template",
+  "Profile templates": "Profile templates",
+  "Use as fallback": "Use as fallback",
+  "You have unsaved settings.": "You have unsaved settings.",
+  "Fallback is the default when JEV is off and can be used when confidence is low.": "Fallback is the default when JEV is off and can be used when confidence is low.",
   "Add template": "Add template",
   "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.",
   "Text is too long.": "Text is too long.",

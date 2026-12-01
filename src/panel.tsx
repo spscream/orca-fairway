@@ -24,7 +24,7 @@ const keyBusy = atom(false), keySaved = atom(false), balanceError = atom(false)
 const balanceLoading = atom(false), balanceEpoch = atom(0)
 const draft = atom<Config>('configDraft', DEFAULT_CONFIG, { persist: 'workspace' }), budget = atom('budgetDraft', '0.1', { persist: 'workspace' }), calls = atom('callsDraft', '5', { persist: 'workspace' }), selectedProfile = atom('profileDraft', 0, { persist: 'workspace' }), dirty = atom('configDirty', false, { persist: 'workspace' }), saving = atom(false)
 const apiKey = atom(''), busy = atom(false), error = atom<Message | ''>(''), activeId = atom<string | null>(null)
-const selectedTemplate = atom('profileTemplate', '@none')
+const templatesOpen = atom(false)
 const agentOptions: { value: Agent; label: string }[] = [
   { value: 'codex', label: 'Codex' }, { value: 'pi', label: 'Pi' },
   { value: 'cursor', label: 'Cursor Agent' }, { value: 'opencode', label: 'OpenCode Go' }
@@ -100,7 +100,7 @@ function addProfile(template?: typeof PROFILE_PRESETS[number]): void {
     if (config.profiles.some(profile => profile.id === template.id)) return
     change({ profiles: [...config.profiles, { ...template, operatorConfirmed: false }] })
     set(selectedProfile, config.profiles.length)
-    set(selectedTemplate, '@none')
+    set(templatesOpen, false)
     return
   }
   let n = 1; while (config.profiles.some(p => p.id === `profile-${n}`)) n++
@@ -182,8 +182,10 @@ async function save(): Promise<void> {
   try {
     if (!read(draft).unlimitedJev && (!/^\d+$/.test(read(calls).trim()) || !Number.isSafeInteger(Number(read(calls))))) throw new Error('invalid_call_limit')
     const config = { ...read(draft), budgetMicrousd: read(draft).unlimitedJev ? read(draft).budgetMicrousd : budgetFromText(read(budget)), maxCalls: read(draft).unlimitedJev ? read(draft).maxCalls : Number(read(calls)) }
+    const profileId = config.profiles[read(selectedProfile)]?.id
     const result = await plugin.request('fairway.config', { config: JSON.stringify(config) })
     set(activeId, null); apply(result, true); set(plan, null)
+    set(selectedProfile, Math.max(0, result.config.profiles.findIndex(profile => profile.id === profileId)))
   } catch (e) { showError(e) } finally { set(saving, false) }
 }
 async function keySave(remove = false): Promise<void> {
@@ -214,13 +216,59 @@ function balanceText(value?: BalanceItem): string {
 async function bridge(enabled: boolean): Promise<void> {
   try { await plugin.request('fairway.bridge', { enabled }); await refresh() } catch (e) { showError(e) }
 }
-function settingsForm() {
+function settingsForm(ready: boolean) {
   const config = read(draft), profile = config.profiles[read(selectedProfile)] ?? config.profiles[0]!
-  const options = config.profiles.map((p, i) => ({ value: String(i), label: `${p.id || t("No ID")} · ${p.agent} · ${p.model || t("model not set")}` }))
   const efforts = profile.agent === 'pi' ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
   const templates = PROFILE_PRESETS.filter(template => !config.profiles.some(p => p.id === template.id))
-  const template = templates.find(p => p.id === read(selectedTemplate))
   return <Stack gap="md">
+    <Card title={t("Allowed profiles")} description={t("Up to 24 profiles. Pair availability is verified separately before dispatch.")}>
+      <Stack gap="sm">
+        {config.profiles.some(p => codex62Replacement(p) !== p) ? <Button onPress={() => change({ profiles: read(draft).profiles.map(codex62Replacement) })}>{t('Update built-in profiles to Codex 6.2')}</Button> : null}
+        {config.profiles.map((p, i) => <Stack key={i} gap="xs">
+          <Row gap="xs" align="center" wrap>
+            <Button size="sm" variant={i === read(selectedProfile) ? 'solid' : 'ghost'}
+              onPress={() => set(selectedProfile, i)}>{p.id || t('No ID')}</Button>
+            {p.id === config.fallback ? <Badge>{t('Fallback profile')}</Badge> : null}
+          </Row>
+          <Text size="sm" muted>{[agentOptions.find(option => option.value === p.agent)?.label, p.model || t('model not set'), p.effort].filter(Boolean).join(' · ')}</Text>
+        </Stack>)}
+        <Text size="sm" muted>{t('Fallback is the default when JEV is off and can be used when confidence is low.')}</Text>
+        <Button variant="ghost" icon="add" disabled={config.profiles.length >= 24} onPress={() => addProfile()}>{t('Add profile')}</Button>
+        {templates.length > 0 && config.profiles.length < 24 ? <Collapsible title={t('Profile templates')} open={read(templatesOpen)} onChange={v => set(templatesOpen, v)}>
+          <Stack gap="sm">
+            {templates.map(p => <Stack key={p.id} gap="xs">
+              <Text weight="semibold">{p.id} · {p.model || 'provider/model'}{p.effort ? ' · ' + p.effort : ''}</Text>
+              <Text muted size="sm">{p.description}</Text>
+              <Button size="sm" variant="ghost" icon="add" onPress={() => addProfile(p)}>{t('Add template')} · {p.id}</Button>
+            </Stack>)}
+          </Stack>
+        </Collapsible> : null}
+      </Stack>
+    </Card>
+    <Card title={t('Profile to edit') + ' · ' + (profile.id || t('No ID'))}>
+      <Stack gap="sm">
+        <Input label={t("Profile ID")} value={profile.id} maxLength={40} onChange={id => editProfile({ id })} />
+        <Select label={t("Profile agent")} value={profile.agent} options={agentOptions} onChange={v => editProfile({ agent: v as Agent, model: '', effort: v === 'cursor' || v === 'opencode' ? null : 'medium', operatorConfirmed: false })} />
+        <Input label={t("Profile model")} value={profile.model} maxLength={120} placeholder={profile.agent === 'opencode' ? 'opencode-go/model' : profile.agent === 'pi' ? 'provider/model' : t("Exact ID from the agent catalog")} onChange={model => editProfile({ model, operatorConfirmed: false })} />
+        {profile.agent === 'opencode' ? <Text muted>{t('OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.')}</Text> : profile.agent === 'cursor' ? <Text muted>{t("Cursor effort is encoded in its native model ID. No separate effort flag is sent; auto is not allowed.")}</Text> : <Select label={t("Profile effort")} value={profile.effort ?? 'medium'} options={efforts.map(value => ({ value, label: value === 'none' ? t("none") : value }))} onChange={v => editProfile({ effort: v as Effort, operatorConfirmed: false })} />}
+        <Select label={t("Profile level")} value={profile.level ?? 'unranked'} options={[{ value: 'unranked', label: t("Unranked") }, ...PROFILE_LEVELS.map(value => ({ value, label: value }))]} onChange={v => editProfile({ level: v === 'unranked' ? null : v as Profile['level'] })} />
+        <Text muted>{t("Levels apply only below the confidence threshold: routine < standard < deep. Unknown levels use the fallback.")}</Text>
+        <Textarea label={t("When to choose this profile")} value={profile.description} maxLength={400} rows={3} placeholder={t("Task class, complexity, and selection criteria; no secrets.")} onChange={description => editProfile({ description })} />
+        {profile.agent === 'pi' ? <Switch label={t("I verified this pair in Pi")} checked={profile.operatorConfirmed} onChange={operatorConfirmed => editProfile({ operatorConfirmed })} /> : <Text muted>{t("Agent metadata verification is required. Manual confirmation cannot bypass it.")}</Text>}
+        <Row gap="sm" wrap>
+          {profile.id !== config.fallback ? <Button variant="ghost" disabled={!profile.id} onPress={() => change({ fallback: profile.id })}>{t('Use as fallback')}</Button> : null}
+          <Button icon="delete" variant="ghost" disabled={config.profiles.length <= 1} onPress={removeProfile}>{t('Delete profile')}</Button>
+        </Row>
+        {read(dirty) ? <Text tone="warning">{t('You have unsaved settings.')}</Text> : null}
+        <Text muted size="sm">{t('Changes apply only to Fairway. Saving cancels pending decisions.')}</Text>
+        <Row gap="sm" wrap>
+          <Button disabled={read(saving) || !ready || !read(dirty)} onPress={save}>{t('Save settings')}</Button>
+          <Button variant="ghost" disabled={read(saving) || !read(dirty)} onPress={async () => {
+            try { apply(await plugin.request('fairway.status'), true); set(error, '') } catch (e) { showError(e) }
+          }}>{t('Discard changes')}</Button>
+        </Row>
+      </Stack>
+    </Card>
     <Card title={t("Mode and limits")} description={t("These settings are also available in Settings → Plugins → Fairway.")}>
       <Stack gap="sm">
         <Switch label={t("Allow paid JEV requests")} checked={config.live} onChange={live => change({ live })} />
@@ -230,29 +278,6 @@ function settingsForm() {
         <Input label={t("Total JEV budget, USD")} disabled={config.unlimitedJev} value={read(budget)} onChange={v => { set(budget, v); set(dirty, true) }} />
         <Input label={t("JEV attempt limit")} disabled={config.unlimitedJev} value={read(calls)} onChange={v => { set(calls, v); set(dirty, true) }} />
         <Text muted>{t("Selecting a profile never starts an agent. Limits are cumulative; saving does not reset accounting.")}</Text>
-      </Stack>
-    </Card>
-    <Card title={t("Allowed profiles")} description={t("Up to 24 profiles. Pair availability is verified separately before dispatch.")}>
-      <Stack gap="sm">
-        {config.profiles.some(p => codex62Replacement(p) !== p) ? <Button onPress={() => change({ profiles: read(draft).profiles.map(codex62Replacement) })}>{t('Update built-in profiles to Codex 6.2')}</Button> : null}
-        {templates.length && config.profiles.length < 24 ? <Row gap="sm" wrap>
-          <Select label={t('Profile template')} value={template?.id ?? '@none'} options={[
-            { value: '@none', label: t('Select a profile template') },
-            ...templates.map(p => ({ value: p.id, label: [p.id, p.model || 'provider/model', p.effort].filter(Boolean).join(' · ') })),
-          ]} onChange={v => set(selectedTemplate, v)} />
-          <Button disabled={!template} onPress={() => { if (template) addProfile(template) }}>{t('Add template')}</Button>
-        </Row> : null}
-        <Select label={t("Profile to edit")} value={String(read(selectedProfile))} options={options} onChange={v => set(selectedProfile, Number(v))} />
-        <Row gap="sm" wrap><Button icon="add" disabled={config.profiles.length >= 24} onPress={() => addProfile()}>{t("Add profile")}</Button><Button icon="delete" variant="ghost" disabled={config.profiles.length <= 1} onPress={removeProfile}>{t("Delete profile")}</Button></Row>
-        <Input label={t("Profile ID")} value={profile.id} maxLength={40} onChange={id => editProfile({ id })} />
-        <Select label={t("Profile agent")} value={profile.agent} options={agentOptions} onChange={v => editProfile({ agent: v as Agent, model: '', effort: v === 'cursor' || v === 'opencode' ? null : 'medium', operatorConfirmed: false })} />
-        <Input label={t("Profile model")} value={profile.model} maxLength={120} placeholder={profile.agent === 'opencode' ? 'opencode-go/model' : profile.agent === 'pi' ? 'provider/model' : t("Exact ID from the agent catalog")} onChange={model => editProfile({ model, operatorConfirmed: false })} />
-        {profile.agent === 'opencode' ? <Text muted>{t('OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.')}</Text> : profile.agent === 'cursor' ? <Text muted>{t("Cursor effort is encoded in its native model ID. No separate effort flag is sent; auto is not allowed.")}</Text> : <Select label={t("Profile effort")} value={profile.effort ?? 'medium'} options={efforts.map(value => ({ value, label: value === 'none' ? t("none") : value }))} onChange={v => editProfile({ effort: v as Effort, operatorConfirmed: false })} />}
-        <Select label={t("Profile level")} value={profile.level ?? 'unranked'} options={[{ value: 'unranked', label: t("Unranked") }, ...PROFILE_LEVELS.map(value => ({ value, label: value }))]} onChange={v => editProfile({ level: v === 'unranked' ? null : v as Profile['level'] })} />
-        <Text muted>{t("Levels apply only below the confidence threshold: routine < standard < deep. Unknown levels use the fallback.")}</Text>
-        <Textarea label={t("When to choose this profile")} value={profile.description} maxLength={400} rows={3} placeholder={t("Task class, complexity, and selection criteria; no secrets.")} onChange={description => editProfile({ description })} />
-        {profile.agent === 'pi' ? <Switch label={t("I verified this pair in Pi")} checked={profile.operatorConfirmed} onChange={operatorConfirmed => editProfile({ operatorConfirmed })} /> : <Text muted>{t("Agent metadata verification is required. Manual confirmation cannot bypass it.")}</Text>}
-        <Select label={t("Fallback profile")} value={config.fallback} options={config.profiles.map(p => ({ value: p.id, label: p.id || t("No ID") }))} onChange={fallback => change({ fallback })} />
       </Stack>
     </Card>
   </Stack>
@@ -320,20 +345,13 @@ export default function Panel() {
        : null}
       {read(tab) === 'settings' ?
         <Stack gap="md">
-          <Text muted>{t("Drafts are saved locally for this workspace. The key field is never saved.")}</Text>
-          <Button variant="ghost" disabled={waiting || read(saving)} onPress={() => { void cancel(); set(task, ''); set(apiKey, ''); clearWorkflowDrafts(); if (s) apply(s, true) }}>{t("Clear drafts")}</Button>
-          <Text>{t("Changes apply only to Fairway. Saving cancels pending decisions.")}</Text>
-          {settingsForm()}
-          <Row gap="sm" wrap>
-            <Button disabled={read(saving) || !s || !read(dirty)} onPress={save}>{t("Save settings")}</Button>
-            <Button variant="ghost" disabled={read(saving) || !read(dirty)} onPress={async () => { try { apply(await plugin.request('fairway.status'), true); set(error, '') } catch (e) { showError(e) } }}>{t("Discard changes")}</Button>
-          </Row>
-          {read(dirty) ? <Text tone="warning">{t("You have unsaved changes. Native Orca settings apply immediately; saving this form replaces them with the displayed values.")}</Text> : null}
+          {settingsForm(!!s)}
           <Input label={t("OpenRouter key")} type="password" value={read(apiKey)} onChange={v => set(apiKey, v)} placeholder={s?.keyPresent ? t("Key saved in Orca") : t("Not set")} />
           <Row gap="sm" wrap><Button disabled={read(keyBusy) || !read(apiKey).trim()} onPress={() => keySave()}>{t("Save key")}</Button><Button variant="ghost" disabled={read(keyBusy) || !s?.keyPresent} onPress={() => keySave(true)}>{t("Delete key")}</Button></Row>
           {read(keyBusy) ? <Spinner label={t("Working")} /> : null}
           {read(keySaved) ? <Text tone="success">{t("Key updated")}</Text> : null}
           <Text muted>{t("The key stays in Orca secret storage. No .env files or agent credentials are read.")}</Text>
+          <Button variant="ghost" disabled={waiting || read(saving)} onPress={() => { void cancel(); set(task, ''); set(apiKey, ''); clearWorkflowDrafts(); if (s) apply(s, true) }}>{t("Clear drafts")}</Button>
         </Stack>
        : null}
       {read(tab) === 'pi' ?

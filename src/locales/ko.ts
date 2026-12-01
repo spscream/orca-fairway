@@ -1,7 +1,9 @@
 import type { Message } from './en.ts'
 export default {
-  "Profile template": "프로필 템플릿",
-  "Select a profile template": "프로필 템플릿 선택",
+  "Profile templates": "프로필 템플릿",
+  "Use as fallback": "대체 프로필로 사용",
+  "You have unsaved settings.": "저장하지 않은 설정이 있습니다.",
+  "Fallback is the default when JEV is off and can be used when confidence is low.": "JEV가 꺼져 있으면 대체 프로필이 기본으로 사용되며, 신뢰도가 낮을 때도 사용할 수 있습니다.",
   "Add template": "템플릿 추가",
   "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode는 정확한 opencode-go/model ID가 필요하며 모델의 기본 추론 강도를 사용합니다.",
   "Text is too long.": "텍스트가 너무 깁니다.",

@@ -1,7 +1,9 @@
 import type { Message } from './en.ts'
 export default {
-  "Profile template": "Шаблон профиля",
-  "Select a profile template": "Выберите шаблон профиля",
+  "Profile templates": "Шаблоны профилей",
+  "Use as fallback": "Сделать резервным",
+  "You have unsaved settings.": "Есть несохранённые настройки.",
+  "Fallback is the default when JEV is off and can be used when confidence is low.": "Резервный профиль используется при выключенном JEV и может использоваться при низкой уверенности выбора.",
   "Add template": "Добавить шаблон",
   "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "Укажите точный идентификатор opencode-go/model. OpenCode использует усилие модели по умолчанию.",
   "Text is too long.": "Превышен размер в байтах.",

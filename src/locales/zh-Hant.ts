@@ -1,7 +1,9 @@
 import type { Message } from './en.ts'
 export default {
-  "Profile template": "設定檔範本",
-  "Select a profile template": "選擇設定檔範本",
+  "Profile templates": "設定檔範本",
+  "Use as fallback": "設為備用設定檔",
+  "You have unsaved settings.": "有尚未儲存的設定。",
+  "Fallback is the default when JEV is off and can be used when confidence is low.": "關閉 JEV 時預設使用備用設定檔，信心較低時也可能使用它。",
   "Add template": "新增範本",
   "OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.": "OpenCode 需要正確的 opencode-go/model ID，並使用模型的預設推理強度。",
   "Text is too long.": "文字過長。",

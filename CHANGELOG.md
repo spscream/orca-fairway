@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- Show configured profiles in a list with agent, model, effort, and a fallback badge.
+- Open the editor by selecting a profile. Keep the selected profile open after saving.
+- Group templates in an expandable list, preview their purpose, and open an added template directly in the editor.
+
 ## 0.10.0
 
 - Update all built-in Codex profiles to GPT-6.2 and extend the opt-in migration for saved defaults.
