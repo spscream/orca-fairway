@@ -1,5 +1,5 @@
 import { record } from './config.ts'
-import { savedId } from './saved-plan.ts'
+import { savedId } from './saved-id.ts'
 
 export const DIAGNOSTIC_HISTORY_LIMIT = 200
 
