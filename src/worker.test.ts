@@ -177,6 +177,35 @@ test('workflow handlers connect synthetic analysis, cross-agent routing and guar
   await assert.rejects(worker.request('fairway.workflow.action', { target: { id: 'synthetic', path: '/synthetic-project' }, id: w.id, action: 'launch', stepId: 'check' }), /execution_disabled/)
   assert.equal(launches, 0); assert.deepEqual(worker.refusals, []); await worker.deactivate()
 })
+test('worker requests share one dispatch guard between task and workflow views after restart', async () => {
+  const target = { id: 'synthetic', path: '/synthetic-project' }, task = 'Synthetic task'
+  let launches = 0
+  const runtime: Runtime = {
+    verify: async () => ({ verified: true, source: 'synthetic' }),
+    launch: async () => { launches++; return { code: 1, stdout: '{}' } },
+  }
+  const host = mockHost({ settings: { execution: true }, results: {
+    'workspace.readContext': { workspaceId: target.id, branch: 'main', displayName: 'Synthetic', terminals: [] },
+    'workspace.list': { workspaces: [{ ...target, kind: 'folder', name: 'Synthetic', branch: null, hostId: 'local' }], truncated: false }
+  } })
+  const mount = () => mountWorker({ default: createWorker(runtime, undefined, {
+    create: async () => '/synthetic-private/analysis.json', read: async () => null,
+  }) }, { host })
+  let worker = await mount()
+  try {
+    const w = await worker.request('fairway.workflow.create', { target, task, profileId: 'standard' }) as { id: string }
+    const plan = await worker.request('fairway.plan', { target, task, id: randomUUID(), agent: 'codex' }) as { id: string }
+    await worker.request('fairway.launch', { target, task, id: plan.id })
+    await worker.deactivate()
+    worker = await mount()
+    assert.equal((await worker.request('fairway.status') as { dispatchBlocked: boolean }).dispatchBlocked, true)
+    await assert.rejects(worker.request('fairway.workflow.action', { target, id: w.id, action: 'launchCoordinator' }), /dispatch_blocked/)
+    await worker.request('fairway.workflow.action', { target, id: w.id, action: 'cancel' })
+    await assert.rejects(worker.request('fairway.workflow.create', { target, task, profileId: 'standard' }), /dispatch_blocked/)
+    await assert.rejects(worker.request('fairway.plan', { target, task, id: randomUUID(), agent: 'auto' }), /dispatch_blocked/)
+    assert.equal(launches, 1)
+  } finally { await worker.deactivate() }
+})
 test('explicit balance refresh is read-only, cached and cleared when the own key changes', async () => {
   let requests = 0, launches = 0, decisions = 0
   const runtime: Runtime = { verify: async () => ({ verified: false, source: 'synthetic' }), launch: async () => { launches++; throw new Error('must not launch') } }

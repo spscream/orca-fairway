@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.2
+
+- Recognize current Orca worktree identities when launching from Fairway.
+- Keep confirmed launch receipts and show the next safe action when dispatch is interrupted.
+- Recover provably interrupted local operations while blocking duplicate launches when the outcome cannot be confirmed.
+
 ## 0.10.1
 
 - Show configured profiles in a list with agent, model, effort, and a fallback badge.

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "fairway",
   "name": "Fairway for Orca",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Choose an allowlisted Codex, Cursor, OpenCode Go or Pi profile with JEV, then explicitly launch it through Orca. Shadow mode by default.",
   "author": {
     "name": "spscream",

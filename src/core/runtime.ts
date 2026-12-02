@@ -6,11 +6,21 @@ import { isAbsolute, join } from 'node:path'
 import { record, requireThat, RouterError, validateProfile } from './config.ts'
 import { parseJson } from './json.ts'
 import type { CommandResult, Evidence, Profile, Runtime, Workspace, Plan } from './types.ts'
-export type Runner = (file: string, args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number; maxBuffer?: number }) => Promise<CommandResult>
+export type Runner = (file: string, args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number; maxBuffer?: number; captureLaunchResult?: boolean }) => Promise<CommandResult>
 export const runFile: Runner = (file, args, options) => new Promise((resolve, reject) => {
-  execFile(file, args, { ...options, shell: false, windowsHide: true, maxBuffer: options.maxBuffer ?? 512 * 1024 }, (error, stdout) => {
-    if (error) reject(new RouterError(error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'command_output_too_large' : 'command_unavailable'))
-    else resolve({ code: 0, stdout })
+  const { captureLaunchResult, timeout, ...execOptions } = options
+  // Track the launch deadline even if SIGTERM leaves an ordinary exit code.
+  // The execFile timeout also closes inherited stdio if the child already exited.
+  const deadline = captureLaunchResult && timeout > 0 ? AbortSignal.timeout(timeout) : undefined
+  execFile(file, args, { ...execOptions, timeout, signal: deadline, shell: false, windowsHide: true, maxBuffer: options.maxBuffer ?? 512 * 1024 }, (error, stdout) => {
+    if (deadline?.aborted) return reject(new RouterError('launch_timeout'))
+    if (!error) return resolve({ code: 0, stdout })
+    if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return reject(new RouterError('command_output_too_large'))
+    if (captureLaunchResult) {
+      if (error.signal || error.killed) return reject(new RouterError('launch_interrupted'))
+      if (typeof error.code === 'number' && error.code > 0) return resolve({ code: error.code, stdout })
+    }
+    reject(new RouterError('command_unavailable'))
   })
 })
 export function childEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -21,6 +31,8 @@ export function orcaExecutable(env: NodeJS.ProcessEnv, platform = process.platfo
   return env.ORCA_CLI_COMMAND || (env.ORCA_DEV_REPO_ROOT ? 'orca-dev' : platform === 'linux' ? 'orca-ide' : 'orca')
 }
 function workspaceSelector(workspace: Workspace): string {
+  // Modern Orca plugin workspace APIs return an already qualified local identity.
+  if (/^identity:wt2:local:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workspace.id)) return workspace.id
   if (workspace.id.endsWith('::' + workspace.path)) return 'id:' + workspace.id
   const folderId = workspace.id.replace(/^folder:/, '')
   requireThat(/^[a-zA-Z0-9_-]+$/.test(folderId), 'invalid_workspace')
@@ -134,6 +146,6 @@ export class NativeRuntime implements Runtime {
   async launch(profile: Profile, task: string, workspace: Workspace): Promise<CommandResult> {
     validateProfile(profile)
     requireThat(workspace.host === 'local' && isAbsolute(workspace.path), 'invalid_workspace')
-    return this.run(orcaExecutable(this.env), launchArgs(profile, task, workspace), { cwd: workspace.path, env: childEnvironment(this.env), timeout: 30_000 })
+    return this.run(orcaExecutable(this.env), launchArgs(profile, task, workspace), { cwd: workspace.path, env: childEnvironment(this.env), timeout: 30_000, captureLaunchResult: true })
   }
 }

@@ -15,9 +15,9 @@ Use this mode when an ambiguous task or documentation reference needs analysis b
 9. Review the pair and click **Launch subtask**. The executor receives local context, acceptance criteria, and accepted summaries of dependencies. A workflow permits only one dispatched step awaiting review or an automatic completion check.
 10. Inspect the work in Orca, enter a review of up to 160 UTF-8 bytes, then click **Accept result**. This is your attestation after checking, not automated quality verification. Dependent steps unlock.
 
-Selection never authorizes execution. `submitted` means Orca accepted the dispatch, not that the task finished. **Close workflow** does not stop a running agent or prove it has finished.
+Selection never authorizes execution. When Orca accepts a dispatch, Fairway records `submitted`. Close the panel and reopen it to continue inspecting the workflow. **Close workflow** is disabled while a submitted coordinator is awaiting analysis or a submitted step is awaiting review.
 
-A lost response can leave a launch marked `dispatch_unknown`. If you see this state, check the target workspace in Orca for an existing chat or executor for the task and verify its current state there. A generic error can appear even if Orca already started the agent. Do not repeat the launch while its outcome is unknown. Dependent steps remain blocked.
+A lost response can leave a launch marked `dispatch_unknown`. Check the target workspace in Orca for the existing chat or executor. Fairway preserves pending and unknown dispatches across panel and worker restarts, and blocks new routing and launches in that exact workspace across both the Task and Workflow tabs. You can still inspect the saved workflow and read a coordinator analysis. Other workspaces can continue.
 
 The coordinator profile is explicit because the task has not yet been analyzed. Coordinator and executor costs belong to their respective agents. The Fairway budget covers JEV decisions only, shared across direct routing and workflows.
 

@@ -25,3 +25,9 @@ export function displayState(value: string, automatic = false): string {
   }
   return Object.hasOwn(labels, value) ? t(labels[value]!) : `${t('Details')}: ${value}`
 }
+export function newRequestId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, digit => {
+    const nibble = Math.floor(Math.random() * 16)
+    return (digit === 'x' ? nibble : (nibble & 3) | 8).toString(16)
+  })
+}

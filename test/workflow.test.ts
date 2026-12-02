@@ -6,9 +6,9 @@ import { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile, symlink, sta
 import { dirname, join } from 'node:path'
 import { digest, Engine } from '../src/core/engine.ts'
 import { DEFAULT_CONFIG } from '../src/core/config.ts'
-import { Workflows, validateAnalysis, coordinatorPrompt, type Analysis, type Artifacts } from '../src/core/workflow.ts'
+import { Workflows, validateAnalysis, coordinatorPrompt, type Analysis, type Artifacts, type Workflow } from '../src/core/workflow.ts'
 import { PrivateArtifacts } from '../src/core/artifacts.ts'
-import type { Runtime, Store, Transport, Workspace } from '../src/core/types.ts'
+import type { Plan, Runtime, Store, Transport, Workspace } from '../src/core/types.ts'
 const workspace: Workspace = { id: 'synthetic', path: '/synthetic-project', host: 'local' }
 const analysis = (): Analysis => ({
   version: 1, summary: 'Synthetic analysis after reading the referenced documentation.', assumptions: ['Synthetic assumption'], questions: [],
@@ -22,7 +22,7 @@ function fixture(options: { execution?: boolean; live?: boolean } = {}) {
   const config = structuredClone(DEFAULT_CONFIG); config.execution = options.execution ?? false; config.live = options.live ?? false
   config.profiles.push({ ...config.profiles[0]!, id: 'cursor-test', agent: 'cursor', model: 'synthetic-high', effort: null })
   const data = new Map<string, unknown>([['config', config]])
-  const store: Store = { get: async k => structuredClone(data.get(k) ?? null), set: async (k, v) => { data.set(k, structuredClone(v)) } }
+  const store: Store = { keys: async () => [...data.keys()], get: async k => structuredClone(data.get(k) ?? null), set: async (k, v) => { data.set(k, structuredClone(v)) } }
   const calls: unknown[][] = [], traffic: string[] = []; let keyReads = 0, raw: string | null = null
   const runtime: Runtime = { verify: async () => ({ verified: true, source: 'synthetic' }), launch: async (...args) => { calls.push(args); return { code: 0, stdout: '{"ok":true,"result":{"outcome":{"kind":"structured","handle":"orca_session_id:synthetic"},"prompt":{"outcome":"journaled"}}}' } } }
   const transport: Transport = async (_url, options) => {
@@ -105,13 +105,162 @@ test('concurrent dispatch and worker recreation cannot repeat an accepted step',
   assert.equal((await restarted.current(workspace))!.runs.implement!.state, 'submitted')
   await assert.rejects(restarted.launch(id, 'implement', workspace)); assert.equal(f.calls.length, 1)
 })
-test('a lost dispatch blocks retries, review and all other starts', async () => {
+test('a failed final audit leaves a manual step ready for review after restart', async () => {
   const f = fixture({ execution: true }), id = await prepared(f)
-  f.runtime.launch = async () => { throw new Error('synthetic lost receipt') }
+  await f.flows.route(id, 'implement', workspace)
+  const set = f.store.set
+  let failedAudits = 0
+  f.store.set = async (key, value) => {
+    if (key === 'audit' && f.calls.length) {
+      failedAudits++
+      throw new Error('Synthetic final audit write failure')
+    }
+    await set(key, value)
+  }
+  assert.equal((await f.flows.launch(id, 'implement', workspace)).runs.implement!.state, 'submitted')
+  assert.equal(failedAudits, 2)
+  const engine = new Engine(f.store, f.runtime, async () => null)
+  const restarted = new Workflows(f.store, engine, f.artifacts)
+  assert.equal(await engine.dispatchBlocked(workspace), false)
+  await assert.rejects(restarted.launch(id, 'implement', workspace), /workflow_running/)
+  f.store.set = set
+  assert.equal((await restarted.review(id, 'implement', 'Synthetic review', workspace)).runs.implement!.state, 'completed')
+  assert.equal(f.calls.length, 1)
+})
+test('a lost manual workflow write recovers only a matching confirmed plan after restart', async t => {
+  for (const target of ['coordinator', 'step'] as const) {
+    for (const state of ['submitted', 'dispatch_failed', 'dispatch_unknown', 'dispatch_pending'] as const) await t.test(`${target} ${state}`, async () => {
+      const f = fixture({ execution: true })
+      const task = 'Synthetic coordinator task'
+      const flow = target === 'coordinator' ? await f.flows.create(task, 'standard', workspace)
+        : await f.flows.route(await prepared(f), 'implement', workspace)
+      const plan = (w: Workflow) => target === 'coordinator' ? w.coordinator : w.runs.implement!.plan!
+      const stateOf = (w: Workflow) => target === 'coordinator' ? w.coordinator.state : w.runs.implement!.state
+      const send = (flows: Workflows) => target === 'coordinator' ? flows.launchCoordinator(flow.id, workspace)
+        : flows.launch(flow.id, 'implement', workspace)
+      const planKey = 'plan:' + plan(flow).id, flowKey = 'workflow:' + flow.id
+      const launch = f.runtime.launch
+      f.runtime.launch = async (...args) => {
+        const accepted = await launch(...args)
+        if (state === 'dispatch_failed') return { code: 1, stdout: '{"id":"local","ok":false,"error":{"code":"invalid_argument","message":"Synthetic refusal"},"_meta":{"runtimeId":null}}' }
+        if (state === 'dispatch_unknown') throw new Error('Synthetic lost reply')
+        return accepted
+      }
+      const set = f.store.set
+      f.store.set = async (key, value) => {
+        if (f.calls.length && key === planKey && state === 'dispatch_pending') throw new Error('Synthetic final plan write failure')
+        if (f.calls.length && key === flowKey) throw new Error('Synthetic final workflow write failure')
+        await set(key, value)
+      }
+      await assert.rejects(send(f.flows), /Synthetic final workflow write failure/)
+      const pending = await f.store.get(flowKey) as Workflow
+      assert.equal(stateOf(pending), 'dispatch_pending')
+      const saved = await f.store.get(planKey) as Plan
+      assert.equal(saved.state, state)
+
+      const engine = new Engine(f.store, f.runtime, async () => null)
+      const restarted = new Workflows(f.store, engine, f.artifacts)
+      const confirmed = state === 'submitted' || state === 'dispatch_failed'
+      const recovered = (await restarted.current(workspace))!
+      assert.equal(stateOf(recovered), confirmed ? state : 'dispatch_pending')
+      assert.deepEqual(plan(recovered), confirmed ? saved : plan(pending))
+      assert.equal(await engine.dispatchBlocked(workspace), !confirmed)
+      await assert.rejects(send(restarted), /workflow_not_ready|workflow_running|step_not_launchable/)
+      if (!confirmed) {
+        await assert.rejects(restarted.cancel(flow.id, workspace), /dispatch_blocked/)
+        await assert.rejects(engine.plan(task, 'codex', workspace), /dispatch_blocked/)
+      } else if (state === 'dispatch_failed') {
+        f.store.set = set
+        assert.equal((await restarted.cancel(flow.id, workspace)).cancelled, true)
+      } else {
+        // Older snapshots may have been saved as unknown after the final write path threw.
+        if (target === 'coordinator') pending.coordinator.state = 'dispatch_unknown'
+        else pending.runs.implement!.state = 'dispatch_unknown'
+        await set(flowKey, pending)
+        assert.equal(stateOf(await restarted.get(flow.id, workspace)), 'submitted')
+        const withoutReceipt = { ...saved }; delete withoutReceipt.dispatch
+        await set(planKey, withoutReceipt)
+        assert.equal(stateOf(await restarted.get(flow.id, workspace)), 'dispatch_unknown')
+        await assert.rejects(send(restarted), /workflow_not_ready|workflow_running/)
+        for (const incompatible of [
+          { id: randomUUID() }, { workspaceHash: '0'.repeat(64) }, { taskHash: '0'.repeat(64) },
+          { dispatch: { ...saved.dispatch, handle: 'invalid handle' } },
+        ]) {
+          await set(planKey, { ...saved, ...incompatible })
+          await assert.rejects(restarted.current(workspace), /invalid_plan/)
+          await assert.rejects(send(restarted), /invalid_plan/)
+        }
+        await set(planKey, saved)
+        f.store.set = set
+        if (target === 'coordinator') {
+          f.setRaw(analysis())
+          await restarted.read(flow.id, workspace)
+        } else {
+          await restarted.review(flow.id, 'implement', 'Synthetic review', workspace)
+        }
+        assert.equal(stateOf(await f.store.get(flowKey) as Workflow), target === 'coordinator' ? 'submitted' : 'completed')
+      }
+      assert.equal(f.calls.length, 1)
+    })
+  }
+})
+test('an ambiguous dispatch blocks retries, review and all other starts', async () => {
+  const f = fixture({ execution: true }), id = await prepared(f)
+  let launches = 0
+  f.runtime.launch = async () => {
+    launches++
+    return { code: 1, stdout: '{"ok":false,"error":{"code":"message_failed","message":"Synthetic message failure"}}' }
+  }
   await f.flows.route(id, 'implement', workspace)
   assert.equal((await f.flows.launch(id, 'implement', workspace)).runs.implement!.state, 'dispatch_unknown')
-  await assert.rejects(f.flows.launch(id, 'implement', workspace), /workflow_running/)
-  await assert.rejects(f.flows.review(id, 'implement', 'Synthetic', workspace), /step_not_reviewable/)
+  const restarted = new Workflows(f.store, f.engine, f.artifacts)
+  await assert.rejects(restarted.launch(id, 'implement', workspace), /workflow_running/)
+  await assert.rejects(restarted.route(id, 'implement', workspace), /workflow_running/)
+  await assert.rejects(restarted.review(id, 'implement', 'Synthetic', workspace), /step_not_reviewable/)
+  await assert.rejects(restarted.cancel(id, workspace), /dispatch_blocked/)
+  await assert.rejects(restarted.create('Synthetic task: https://example.invalid/docs', 'standard', workspace), /dispatch_blocked/)
+  await assert.rejects(f.engine.plan('Synthetic task: https://example.invalid/docs', 'codex', workspace), /dispatch_blocked/)
+  assert.equal((await restarted.current(workspace))!.cancelled, false)
+  assert.equal((await restarted.current(workspace))!.runs.implement!.state, 'dispatch_unknown')
+  assert.equal(launches, 1)
+})
+test('an unknown coordinator survives reopening and cannot be replaced by a direct plan or workflow', async () => {
+  const f = fixture({ execution: true }), task = 'Synthetic coordinator task'
+  const w = await f.flows.create(task, 'standard', workspace)
+  const direct = await f.engine.plan(task, 'codex', workspace)
+  let launches = 0
+  f.runtime.launch = async () => { launches++; throw new Error('Synthetic lost response') }
+  assert.equal((await f.flows.launchCoordinator(w.id, workspace)).coordinator.state, 'dispatch_unknown')
+  const engine = new Engine(f.store, f.runtime, async () => null)
+  const restarted = new Workflows(f.store, engine, f.artifacts)
+  await assert.rejects(restarted.cancel(w.id, workspace), /dispatch_blocked/)
+  await assert.rejects(restarted.create(task, 'standard', workspace), /dispatch_blocked/)
+  await assert.rejects(engine.launch(direct.id, task, workspace), /dispatch_blocked/)
+  assert.equal((await restarted.current(workspace))!.coordinator.state, 'dispatch_unknown')
+  f.setRaw(analysis())
+  await restarted.read(w.id, workspace)
+  await restarted.approve(w.id, workspace)
+  await assert.rejects(restarted.route(w.id, 'implement', workspace), /workflow_running/)
+  assert.equal(launches, 1)
+})
+test('closing cannot discard a submitted step awaiting review', async () => {
+  const f = fixture({ execution: true }), id = await prepared(f)
+  await f.flows.route(id, 'implement', workspace)
+  await f.flows.launch(id, 'implement', workspace)
+  await assert.rejects(f.flows.cancel(id, workspace), /workflow_running/)
+  assert.equal((await f.flows.current(workspace))!.runs.implement!.state, 'submitted')
+  await f.flows.review(id, 'implement', 'Synthetic review', workspace)
+  assert.equal((await f.flows.cancel(id, workspace)).cancelled, true)
+})
+test('a legacy closed workflow with an uncertain snapshot still blocks direct dispatch', async () => {
+  const f = fixture({ execution: true }), task = 'Synthetic legacy task'
+  const old = await f.flows.create(task, 'standard', workspace)
+  const direct = await f.engine.plan(task, 'codex', workspace)
+  await f.store.set('workflow:' + old.id, { ...old, cancelled: true, coordinator: { ...old.coordinator, state: 'dispatch_unknown' } })
+  for (const key of f.data.keys()) if (key.startsWith('dispatchBlocked:') || key.startsWith('workflowCurrent:')) f.data.delete(key)
+  const restarted = new Engine(f.store, f.runtime, async () => null)
+  await assert.rejects(restarted.launch(direct.id, task, workspace), /dispatch_blocked/)
+  assert.equal(f.calls.length, 0)
 })
 test('approved analysis is immutable; cross-workspace access and cancelled plans are refused', async () => {
   const f = fixture(), id = await prepared(f), changed = analysis(); changed.steps[0]!.routingBrief = 'Changed'

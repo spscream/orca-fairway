@@ -1,13 +1,15 @@
 import { constants } from 'node:fs'
-import { mkdir, lstat, open, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, lstat, open, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { requireThat } from './config.ts'
+import { dispatchJournal, dispatchRollbacks, DISPATCH_ROLLBACK_LIMIT } from './dispatch-journal.ts'
+import { withLedgerLock } from './ledger-lock.ts'
 import { parseJson } from './json.ts'
 import type { Store } from './types.ts'
 
-/** A ledger shared by local plugin workers, independent of host storage caching. */
+/** Accounting and dispatch state shared by local workers, independent of host storage caching. */
 export function withDiskLedger(store: Store, directory: string): Store {
   const path = join(directory, 'ledger.json')
   const lock = join(directory, 'ledger.lock')
@@ -18,43 +20,83 @@ export function withDiskLedger(store: Store, directory: string): Store {
     requireThat(info.isDirectory() && await realpath(directory) === resolve(directory) &&
       (process.platform === 'win32' || (info.mode & 0o077) === 0), 'ledger_path_refused')
   }
-  async function write(value: unknown): Promise<void> {
-    const temporary = join(dirname(path), 'ledger-' + randomUUID())
+  async function syncDirectory(): Promise<void> {
+    const parent = await open(directory, 'r')
+    try { await parent.sync() } finally { await parent.close() }
+  }
+  async function write(path: string, value: unknown, durable = false): Promise<void> {
+    const temporary = join(dirname(path), 'state-' + randomUUID())
     try {
       await writeFile(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
       const file = await open(temporary, 'r+')
       try { await file.sync() } finally { await file.close() }
       await rename(temporary, path)
+      if (durable) await syncDirectory()
     } finally { await unlink(temporary).catch(() => {}) }
   }
+  async function read(path: string, errorCode: string, limit = 1024): Promise<unknown> {
+    let file
+    try { file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+    try {
+      const info = await file.stat()
+      requireThat(info.isFile() && info.nlink === 1 && info.size <= limit, errorCode)
+      const buffer = Buffer.alloc(limit + 1)
+      const { bytesRead } = await file.read(buffer)
+      requireThat(bytesRead <= limit, errorCode)
+      return parseJson(buffer.subarray(0, bytesRead).toString('utf8'))
+    } finally { await file.close() }
+  }
+  const workspaceFile = (prefix: string, workspaceHash: string) => join(directory, prefix + workspaceHash + '.json')
   return {
+    keys: store.keys?.bind(store),
     async get(key) {
-      if (key !== 'ledger') return store.get(key)
-      let file
-      try { file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK) }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          const marker = await lstat(initialized).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === 'ENOENT') return null
-            throw error
-          })
-          requireThat(!marker && await store.get('diskLedgerInitialized') == null, 'invalid_ledger')
-          return store.get(key)
-        }
-        throw error
+      const workspaceHash = /^dispatchBlocked:([0-9a-f]{64})$/.exec(key)?.[1]
+      if (workspaceHash) {
+        const barrier = await read(workspaceFile('dispatch-boundary-', workspaceHash), 'invalid_dispatch_state')
+        const value = await read(workspaceFile('dispatch-', workspaceHash), 'invalid_dispatch_state')
+        requireThat(value !== null, 'invalid_dispatch_state')
+        const journal = dispatchJournal(value)
+        if (barrier !== undefined && (typeof journal !== 'object' || journal?.phase !== 'on_boundary' ||
+          !isDeepStrictEqual(dispatchJournal(barrier), journal))) return true
+        return journal
       }
-      try {
-        const info = await file.stat()
-        requireThat(info.isFile() && info.nlink === 1 && info.size <= 1024, 'invalid_ledger')
-        const buffer = Buffer.alloc(1025)
-        const { bytesRead } = await file.read(buffer)
-        requireThat(bytesRead <= 1024, 'invalid_ledger')
-        return parseJson(buffer.subarray(0, bytesRead).toString('utf8'))
-      } finally { await file.close() }
+      const rollbackHash = /^dispatchRollbacks:([0-9a-f]{64})$/.exec(key)?.[1]
+      if (rollbackHash) return dispatchRollbacks(await read(workspaceFile('dispatch-rollbacks-', rollbackHash),
+        'invalid_dispatch_state', DISPATCH_ROLLBACK_LIMIT * 128))
+      if (key !== 'ledger') return store.get(key)
+      const value = await read(path, 'invalid_ledger')
+      if (value !== undefined) return value
+      const marker = await lstat(initialized).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      requireThat(!marker && await store.get('diskLedgerInitialized') == null, 'invalid_ledger')
+      return store.get(key)
     },
     async set(key, value) {
+      const workspaceHash = /^dispatchBlocked:([0-9a-f]{64})$/.exec(key)?.[1]
+      if (workspaceHash) {
+        const journal = dispatchJournal(value)
+        requireThat(journal !== null, 'invalid_dispatch_state')
+        const barrier = workspaceFile('dispatch-boundary-', workspaceHash)
+        // Write the independent barrier first. If the journal is lost, the
+        // remaining barrier blocks even a worker with stale host storage.
+        if (typeof journal === 'object' && journal.phase === 'on_boundary') await write(barrier, journal, true)
+        else {
+          await unlink(barrier).then(syncDirectory, (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error
+          })
+        }
+        return write(workspaceFile('dispatch-', workspaceHash), journal, true)
+      }
+      const rollbackHash = /^dispatchRollbacks:([0-9a-f]{64})$/.exec(key)?.[1]
+      if (rollbackHash) return write(workspaceFile('dispatch-rollbacks-', rollbackHash), dispatchRollbacks(value), true)
       if (key !== 'ledger') return store.set(key, value)
-      await write(value)
+      await write(path, value)
       await writeFile(initialized, '', { flag: 'wx', mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'EEXIST') throw error
       })
@@ -62,17 +104,7 @@ export function withDiskLedger(store: Store, directory: string): Store {
     },
     async exclusive(action) {
       await prepare()
-      const deadline = Date.now() + 2000
-      while (true) {
-        try { await mkdir(lock, { mode: 0o700 }); break }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-          requireThat(Date.now() < deadline, 'ledger_locked')
-          await delay(25)
-        }
-      }
-      try { return await action() }
-      finally { await rmdir(lock) }
+      return withLedgerLock(lock, action)
     },
   }
 }

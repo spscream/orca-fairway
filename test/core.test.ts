@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Engine } from '../src/core/engine.ts'
+import { diagnosticExport } from '../src/core/diagnostics.ts'
 import { DEFAULT_CONFIG, RouterError, validateConfig } from '../src/core/config.ts'
 import { parseJson } from '../src/core/json.ts'
 import { DECISIONS_URL, makeRequest, RESERVATION_MICROUSD, validateAnswer, validatePrice } from '../src/core/jev.ts'
@@ -15,7 +19,7 @@ function fixture(options: { live?: boolean; execution?: boolean; key?: string | 
   config.live = options.live ?? false; config.execution = options.execution ?? false; data.set('config', config)
   const calls: unknown[][] = [], traffic: { url: string; body?: string; key?: string }[] = []
   let keyReads = 0
-  const store: Store = { get: async k => structuredClone(data.get(k) ?? null), set: async (k, v) => { data.set(k, structuredClone(v)) } }
+  const store: Store = { keys: async () => [...data.keys()], get: async k => structuredClone(data.get(k) ?? null), set: async (k, v) => { data.set(k, structuredClone(v)) } }
   const runtime: Runtime = { verify: async () => ({ verified: options.verified ?? true, source: 'synthetic_metadata' }), launch: async (...args) => { calls.push(args); return { code: 0, stdout: JSON.stringify({ ok: true, result: { outcome: { kind: 'structured', handle: 'orca_session_id:synthetic' }, prompt: { outcome: 'journaled' } } }) } } }
   const transport: Transport = options.transport ?? (async (url, opt) => { traffic.push({ url, body: opt.body, key: opt.key }); return opt.body ? response() : metadata })
   const engine = new Engine(store, runtime, async () => { keyReads++; return options.key === undefined ? 'synthetic-secret-12345678' : options.key }, transport, options.timeout ?? 2000)
@@ -101,6 +105,39 @@ test('unverified profile and failed audit block execution', async () => {
   const original = g.store.set; g.store.set = async (k, v) => { if (k === 'audit') throw new Error('synthetic failure'); return original(k, v) }
   await assert.rejects(g.engine.launch(q.id, 'Synthetic task', workspace)); assert.equal(g.calls.length, 0)
 })
+test('a failed final audit preserves the recorded outcome and its workspace gate across restart', async t => {
+  for (const state of ['submitted', 'dispatch_failed', 'dispatch_unknown'] as const) await t.test(state, async () => {
+    const f = fixture({ execution: true }), task = 'Synthetic task'
+    const plan = await f.engine.plan(task, 'codex', workspace)
+    const next = await f.engine.plan(task, 'codex', workspace)
+    const launch = f.runtime.launch
+    f.runtime.launch = async (...args) => {
+      const accepted = await launch(...args)
+      if (state === 'submitted') return accepted
+      if (state === 'dispatch_failed') return { code: 1, stdout: '{"id":"local","ok":false,"error":{"code":"invalid_argument","message":"Synthetic refusal"},"_meta":{"runtimeId":null}}' }
+      throw new Error('Synthetic lost reply')
+    }
+    const set = f.store.set
+    let failedAudits = 0
+    f.store.set = async (key, value) => {
+      if (key === 'audit' && f.calls.length) {
+        failedAudits++
+        throw new Error('Synthetic final audit write failure')
+      }
+      await set(key, value)
+    }
+    const outcome = await f.engine.launch(plan.id, task, workspace)
+    assert.equal(failedAudits, 1)
+    assert.equal(outcome.state, state)
+    assert.deepEqual(await f.store.get('plan:' + plan.id), outcome)
+    const restarted = new Engine(f.store, f.runtime, async () => null)
+    assert.equal((await restarted.history()).at(-1)?.state, 'dispatch_pending')
+    assert.equal(await restarted.dispatchBlocked(workspace), state === 'dispatch_unknown')
+    await assert.rejects(restarted.launch(plan.id, task, workspace), /plan_not_launchable/)
+    if (state === 'dispatch_unknown') await assert.rejects(restarted.launch(next.id, task, workspace), /dispatch_blocked/)
+    assert.equal(f.calls.length, 1)
+  })
+})
 test('concurrent explicit launches consume a plan exactly once', async () => {
   const f = fixture({ execution: true }); const p = await f.engine.plan('Synthetic task', 'codex', workspace)
   const result = await Promise.allSettled([f.engine.launch(p.id, 'Synthetic task', workspace), f.engine.launch(p.id, 'Synthetic task', workspace)])
@@ -111,6 +148,122 @@ test('lost dispatch result is consumed permanently with no blind retry', async (
   const p = await f.engine.plan('Synthetic task', 'codex', workspace)
   assert.equal((await f.engine.launch(p.id, 'Synthetic task', workspace)).state, 'dispatch_unknown')
   await assert.rejects(f.engine.launch(p.id, 'Synthetic task', workspace)); assert.equal(calls, 1)
+})
+test('pending and unknown dispatches block other plans in the exact workspace across engines', async () => {
+  const f = fixture({ execution: true })
+  const task = 'Synthetic task'
+  const first = await f.engine.plan(task, 'codex', workspace)
+  const alternateOrder = { path: workspace.path, host: workspace.host, id: workspace.id }
+  const second = await f.engine.plan(task, 'auto', alternateOrder)
+  const restarted = new Engine(f.store, f.runtime, async () => null)
+  const launch = f.runtime.launch
+  let calls = 0
+  let signalEntered!: () => void, finish!: (result: { code: number; stdout: string }) => void
+  const entered = new Promise<void>(resolve => { signalEntered = resolve })
+  const receipt = new Promise<{ code: number; stdout: string }>(resolve => { finish = resolve })
+  f.runtime.launch = async () => { calls++; signalEntered(); return receipt }
+  const pending = f.engine.launch(first.id, task, workspace)
+  await entered
+  try {
+    assert.equal(await restarted.dispatchBlocked(alternateOrder), true)
+    await assert.rejects(restarted.launch(second.id, task, alternateOrder), /dispatch_blocked/)
+    await assert.rejects(restarted.plan(task, 'auto', workspace), /dispatch_blocked/)
+  } finally { finish({ code: 1, stdout: '{}' }) }
+  assert.equal((await pending).state, 'dispatch_unknown')
+  await restarted.cancel(first.id)
+  await f.store.set('audit', [])
+  await assert.rejects(restarted.launch(second.id, task, workspace), /dispatch_blocked/)
+  await assert.rejects(restarted.plan('Another task', 'codex', workspace), /dispatch_blocked/)
+  assert.equal(calls, 1)
+  f.runtime.launch = launch
+  for (const other of [{ ...workspace, id: 'other' }, { ...workspace, path: '/synthetic-other' }]) {
+    assert.equal(await restarted.dispatchBlocked(other), false)
+    const plan = await restarted.plan(task, 'codex', other)
+    assert.equal((await restarted.launch(plan.id, task, other)).state, 'submitted')
+  }
+  assert.equal(f.calls.length, 2)
+})
+test('legacy pending and unknown plans block replacement without relying on the journal or last plan', async () => {
+  for (const state of ['dispatch_pending', 'dispatch_unknown']) {
+    const f = fixture({ execution: true })
+    const plan = await f.engine.plan('Synthetic legacy task', 'codex', workspace)
+    for (const key of f.data.keys()) if (key.startsWith('dispatchBlocked:')) f.data.delete(key)
+    await f.store.set('plan:' + plan.id, { ...plan, state })
+    await f.store.set('audit', [])
+    const restarted = new Engine(f.store, f.runtime, async () => null)
+    await assert.rejects(restarted.plan('Synthetic legacy task', 'codex', workspace), /dispatch_blocked/)
+    assert.equal(await restarted.dispatchBlocked(workspace), true)
+    assert.equal(f.calls.length, 0)
+  }
+})
+test('the local launch process preserves only bounded evidence and consumes each dispatch once', async t => {
+  const refusal = { id: 'local', ok: false, error: { code: 'invalid_argument', message: 'synthetic-error-marker' }, _meta: { runtimeId: null } }
+  const accepted = { ok: true, result: { outcome: { kind: 'structured', handle: 'orca_session_id:synthetic-session-marker' }, prompt: { outcome: 'journaled' } } }
+  const timedOut = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);'
+  const cases = [
+    { name: 'confirmed local refusal', receipt: refusal, code: 1, state: 'dispatch_failed', reason: 'launch_refused' },
+    { name: 'remote error with uncertain completion', receipt: { ...refusal, id: 'synthetic-request-marker', _meta: { runtimeId: 'synthetic-runtime-marker' } }, code: 1, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'error with recovery data', receipt: { ...refusal, error: { ...refusal.error, data: { launchOutcome: 'unknown', operationId: 'synthetic-operation-marker' } } }, code: 1, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'message error', receipt: { ...refusal, error: { ...refusal.error, code: 'message_failed' } }, code: 1, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'unconfirmed prompt', receipt: { ...accepted, result: { ...accepted.result, prompt: { outcome: 'unconfirmed' } } }, code: 0, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'contradictory launch receipts', receipt: { ...accepted, result: { ...accepted.result, launch: accepted.result } }, code: 0, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'success receipt with a nonzero exit', receipt: accepted, code: 1, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'refusal receipt with a zero exit', receipt: refusal, code: 0, state: 'dispatch_unknown', reason: 'launch_unconfirmed' },
+    { name: 'malformed JSON', raw: '{"ok":false', code: 1, state: 'dispatch_unknown', reason: 'launch_invalid_receipt' },
+    { name: 'duplicate JSON keys', raw: JSON.stringify(refusal).replace('"ok":false', '"ok":true,"ok":false'), code: 1, state: 'dispatch_unknown', reason: 'launch_invalid_receipt' },
+    { name: 'output overflow after a refusal', receipt: refusal, afterOutput: 'process.stderr.write("x".repeat(8192));', code: 1, state: 'dispatch_unknown', reason: 'command_output_too_large' },
+    { name: 'timeout after a refusal', receipt: refusal, afterOutput: timedOut, code: 1, state: 'dispatch_unknown', reason: 'launch_timeout' },
+    { name: 'timeout after a success receipt', receipt: accepted, afterOutput: timedOut, code: 0, state: 'dispatch_unknown', reason: 'launch_timeout' },
+    { name: 'signal after a refusal', receipt: refusal, afterOutput: 'process.kill(process.pid, "SIGTERM");', code: 1, state: 'dispatch_unknown', reason: 'launch_interrupted', skip: process.platform === 'win32' },
+    { name: 'confirmed delivery', receipt: accepted, code: 0, state: 'submitted', reason: undefined },
+  ]
+  for (const scenario of cases) await t.test(scenario.name, { skip: scenario.skip }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'fairway-launch-test-'))
+    try {
+      const count = join(root, 'process-count'), target = { ...workspace, path: root }
+      const receipt = scenario.raw ?? JSON.stringify(scenario.receipt)
+      const script = [
+        'require("node:fs").appendFileSync(process.argv[1], "launch\\n");',
+        'process.stderr.write("synthetic-stderr-marker");',
+        'process.stdout.write(process.argv[2]);',
+        'process.exitCode = Number(process.argv[3]);',
+        scenario.afterOutput,
+      ].join('\n')
+      const f = fixture({ execution: true })
+      const runtime = new NativeRuntime({}, (_file, _args, options) => {
+        assert.equal(options.captureLaunchResult, true)
+        return runFile(process.execPath, ['-e', script, count, receipt, String(scenario.code)], { ...options, maxBuffer: 1024, timeout: 1000 })
+      })
+      f.runtime.launch = runtime.launch.bind(runtime)
+      const task = 'Synthetic task marker'
+      const plan = await f.engine.plan(task, 'codex', target)
+      const first = f.engine.launch(plan.id, task, target)
+      const duplicate = assert.rejects(f.engine.launch(plan.id, task, target), /plan_already_consumed|plan_not_launchable|dispatch_blocked/)
+      const result = await first
+      await duplicate
+      assert.equal(result.state, scenario.state)
+      assert.equal(result.dispatch?.handle, scenario.state === 'submitted' ? accepted.result.outcome.handle : undefined)
+      const restarted = new Engine(f.store, f.runtime, async () => null)
+      await assert.rejects(restarted.launch(plan.id, task, target), /plan_not_launchable/)
+      assert.equal(await restarted.dispatchBlocked(target), scenario.state === 'dispatch_unknown')
+      assert.equal(await readFile(count, 'utf8'), 'launch\n')
+      const storedAudit = await f.store.get('audit')
+      const finalEvent = (await restarted.history()).at(-1)!
+      assert.deepEqual(finalEvent, {
+        at: finalEvent.at, id: plan.id, state: scenario.state,
+        ...(scenario.reason ? { stage: 'dispatch', reason: scenario.reason } : {}),
+      })
+      for (const log of [JSON.stringify(storedAudit), diagnosticExport(storedAudit)]) {
+        assert.doesNotMatch(log, /-marker|Synthetic task|runtimeId|operationId/)
+        assert.ok(!log.includes(root))
+      }
+      assert.deepEqual(await restarted.ledger(), { calls: 0, reservedMicrousd: 0 })
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+})
+test('non-launch child processes still reject nonzero exit and timeout without preserving output', async () => {
+  await assert.rejects(runFile(process.execPath, ['-e', 'console.log("synthetic"); process.exitCode = 1'], { env: {}, timeout: 1000 }), { message: 'command_unavailable' })
+  await assert.rejects(runFile(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: {}, timeout: 100 }), { message: 'command_unavailable' })
 })
 test('audit has no task text, key or raw exceptions', async () => {
   const f = fixture({ live: true }); await f.engine.plan('Synthetic private marker: private-task-779', 'codex', workspace)
@@ -127,6 +280,14 @@ test('price, schema, probabilities and cost validation are strict', () => {
   for (const pricing of [{ prompt: '', completion: '0' }, { prompt: '1', completion: '0' }, { prompt: '0', completion: '0', unknown: '0' }, { prompt: '0', completion: '1' }]) assert.throws(() => validatePrice({ data: { ...metadata.data, pricing } }))
   const bad = response() as any; bad.answers.profile.probabilities.deep = NaN; assert.throws(() => validateAnswer(bad, DEFAULT_CONFIG.profiles))
   assert.ok(!makeRequest('Synthetic', DEFAULT_CONFIG.profiles).includes('chat/completions'))
+})
+test('native local Orca workspace identities are forwarded without re-encoding', () => {
+  const localIdentity = 'identity:wt2:local:12345678-1234-1234-1234-123456789abc'
+  const plan = launchArgs(DEFAULT_CONFIG.profiles[0]!, 'Synthetic task', { ...workspace, id: localIdentity })
+  assert.equal(plan[plan.indexOf('--worktree') + 1], localIdentity)
+  for (const id of ['identity:wt2:remote:12345678-1234-1234-1234-123456789abc', localIdentity + ' --agent cursor']) {
+    assert.throws(() => launchArgs(DEFAULT_CONFIG.profiles[0]!, 'Synthetic task', { ...workspace, id }), /invalid_workspace/)
+  }
 })
 test('safe argv preserves hostile text, native Cursor alias and strips JEV credentials', () => {
   const task = '--model evil; $(echo nope)\nSynthetic task'

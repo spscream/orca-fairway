@@ -8,10 +8,10 @@ import { PROFILE_PRESETS } from './core/profile-presets.ts'
 import { DEFAULT_CONFIG, record } from './core/config.ts'
 import { diagnosticExport, diagnosticHistory, type DiagnosticEvent } from './core/diagnostics.ts'
 import { budgetFromText } from './core/preferences.ts'
-import type { Status } from './protocol.ts'
+import type { Status, WorkspaceTarget } from './protocol.ts'
 import { workflowPanel, clearWorkflowDrafts, reconcileWorkflow } from './workflow-panel.tsx'
 import type { BalanceItem } from './core/balance.ts'
-import { bytes, displayState, textLimitWarning } from './ui-presentation.ts'
+import { bytes, displayState, newRequestId, textLimitWarning } from './ui-presentation.ts'
 import { knownErrorCode } from './core/ui-errors.ts'
 const state = atom<Status | null>(null)
 const loadingStatus = atom(false), statusError = atom<Message | null>(null)
@@ -19,7 +19,7 @@ const launching = atom(false)
 const task = atom('taskDraft', '', { persist: 'workspace' }), agent = atom<Agent | 'auto'>('agentDraft', 'codex', { persist: 'workspace' }), plan = atom<Plan | null>(null)
 const diagnostics = atom<string | null>(null)
 const journal = atom<DiagnosticEvent[]>([]), journalLoading = atom(false), journalError = atom(false)
-const boundPlan = atom<string | null>(null), uncertain = atom<string | null>('uncertainDispatch', null, { persist: 'workspace' })
+const boundPlan = atom<string | null>(null), uncertain = atom<{ planId: string; target: WorkspaceTarget; attemptId?: string } | null>('uncertainDispatch', null, { persist: 'workspace' })
 const keyBusy = atom(false), keySaved = atom(false), balanceError = atom(false)
 const balanceLoading = atom(false), balanceEpoch = atom(0)
 const draft = atom<Config>('configDraft', DEFAULT_CONFIG, { persist: 'workspace' }), budget = atom('budgetDraft', '0.1', { persist: 'workspace' }), calls = atom('callsDraft', '5', { persist: 'workspace' }), selectedProfile = atom('profileDraft', 0, { persist: 'workspace' }), dirty = atom('configDirty', false, { persist: 'workspace' }), saving = atom(false)
@@ -54,6 +54,7 @@ function showError(e: unknown): void {
     profile_unverified: 'The model and effort pair is unverified.', plan_changed: 'The task or settings changed. Select a profile again.',
     result_missing: 'The executor report is missing or invalid.', invalid_step_result: 'The executor report is missing or invalid.',
     plan_not_launchable: 'The decision was cancelled, expired, or already used.', plan_already_consumed: 'This decision cannot be dispatched again.',
+    dispatch_blocked: 'The dispatch outcome is unknown. Further dispatch and dependent steps are blocked. Inspect Orca.',
     no_profiles_for_agent: 'Add profiles for the selected agent in Settings.', invalid_config: 'Check the profile settings.', invalid_task: 'Text is too long. Shorten it to continue.',
     invalid_budget: 'Budget must be nonnegative, with up to 6 decimal places.', invalid_call_limit: 'The attempt limit must be a nonnegative integer.',
     invalid_profile_id: 'ID: start with a lowercase ASCII letter; use letters, digits, hyphens or underscores, up to 40 characters.',
@@ -76,9 +77,20 @@ function showError(e: unknown): void {
   const code = knownErrorCode(e, new Set(Object.keys(known)))
   set(error, (code && known[code]) || 'The operation did not complete. Check the settings and Orca availability. Secrets and process output are hidden.')
 }
+function pendingDispatch(target: WorkspaceTarget | null | undefined) {
+  const pending = read(uncertain)
+  return target && pending?.target?.id === target.id && pending.target.path === target.path ? pending : null
+}
 function apply(s: Status, reset = !read(dirty)): void {
-  set(state, s); set(plan, s.lastPlan); reconcileWorkflow(s.workflow)
-  if (read(uncertain) && s.lastPlan?.id === read(uncertain) && ['submitted', 'dispatch_failed', 'cancelled'].includes(s.lastPlan.state)) set(uncertain, null)
+  set(state, s); set(plan, s.lastPlan); reconcileWorkflow(s.workflow, s)
+  const pending = pendingDispatch(s.workspace), current = s.lastPlan
+  const samePlan = pending && current?.id === pending.planId
+  const resolved = s.dispatchBlocked === false && samePlan && ['submitted', 'dispatch_failed', 'cancelled'].includes(current.state)
+  // Rollback is verified against the canonical plan, which may no longer be lastPlan.
+  const rolledBack = pending?.attemptId && s.dispatchBlocked === false && (!samePlan || current.state === 'shadow') &&
+    s.dispatchRollbacks?.some(proof => proof.planId === pending.planId && proof.attemptId === pending.attemptId)
+  if (resolved || rolledBack)
+    set(uncertain, null)
   if (reset) { set(draft, s.config); set(budget, String(s.config.budgetMicrousd / 1e6)); set(calls, String(s.config.maxCalls)); set(selectedProfile, 0); set(dirty, false) }
 }
 function change(update: Partial<Config>): void { set(draft, { ...read(draft), ...update }); set(dirty, true) }
@@ -144,9 +156,9 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
  ctx.subscriptions.push(settings.onDidChange(() => { void refresh() })); void refresh(); if (read(tab) === 'history') void loadHistory() }
 async function route(): Promise<void> {
-  const target = read(state)?.workspace
-  if (!target || read(uncertain) || bytes(read(task)) > TASK_BYTES) return
-  const id = Array.from({ length: 36 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
+  const s = read(state), target = s?.workspace
+  if (!target || s.dispatchBlocked || pendingDispatch(target) || bytes(read(task)) > TASK_BYTES) return
+  const id = newRequestId()
   set(activeId, id); set(busy, true); set(error, ''); set(plan, null)
   try {
     const p = await plugin.request('fairway.plan', { id, target, task: read(task), agent: read(agent) }, { timeoutMs: 30_000 })
@@ -166,13 +178,20 @@ async function cancel(): Promise<void> {
   if (id) try { await plugin.request('fairway.cancel', { id }) } catch (e) { showError(e) }
 }
 async function launch(): Promise<void> {
-  const p = read(plan), target = read(state)?.workspace
-  if (!target || !p || read(uncertain) || read(boundPlan) !== p.id || !read(task).trim() || bytes(read(task)) > TASK_BYTES) return
+  const p = read(plan), s = read(state), target = s?.workspace
+  if (!target || !p || s.dispatchBlocked || pendingDispatch(target) || read(boundPlan) !== p.id || !read(task).trim() || bytes(read(task)) > TASK_BYTES) return
   set(busy, true); set(launching, true); set(activeId, null); set(error, '')
-  set(uncertain, p.id)
-  try { set(plan, await plugin.request('fairway.launch', { id: p.id, target, task: read(task) }, { timeoutMs: 45_000 })); set(uncertain, null) }
-  catch (e) {
-    if (knownErrorCode(e, new Set(['workspace_target_changed']))) set(uncertain, null)
+  const attemptId = newRequestId()
+  set(uncertain, { planId: p.id, target, attemptId })
+  try {
+    const result = await plugin.request('fairway.launch', { id: p.id, target, task: read(task), attemptId }, { timeoutMs: 45_000 })
+    set(plan, result)
+    if (result.state === 'submitted' || result.state === 'dispatch_failed') set(uncertain, null)
+    const current = read(state)
+    if (result.state === 'dispatch_unknown' && current?.workspace?.id === target.id && current.workspace.path === target.path)
+      set(state, { ...current, dispatchBlocked: true })
+  } catch (e) {
+    if (knownErrorCode(e, new Set(['workspace_target_changed', 'dispatch_blocked']))) set(uncertain, null)
     else set(plan, { ...p, state: 'dispatch_unknown' })
     await refresh(); showError(e)
   } finally { set(busy, false); set(launching, false) }
@@ -313,21 +332,22 @@ export default function Panel() {
         set(error, ''); reconcileWorkflow(w)
         const current = read(state)
         if (current?.workspace?.id === w.workspace.id && current.workspace.path === w.workspace.path) set(state, { ...current, workflow: w })
-        void plugin.request('fairway.status').then(next => set(state, next)).catch(showError)
+        void refresh()
       }, e => {
         showError(e)
-        if (knownErrorCode(e, new Set(['workspace_target_changed']))) void refresh()
-      }, () => set(tab, 'settings')) : null}
+        if (knownErrorCode(e, new Set(['workspace_target_changed', 'dispatch_blocked']))) void refresh()
+      }, refresh, () => set(tab, 'settings')) : null}
       {read(tab) === 'task' ?
         <Stack gap="md">
           {s ? <Callout tone="neutral" title={s?.config.live ? t("JEV enabled") : t("JEV disabled")}><Text>{s?.config.live ? t("JEV receives only the entered description and allowed profile cards.") : t("Uses the fallback profile. No paid requests.")}</Text></Callout> : null}
           {s && !s.workspace ? <Text tone="warning">{t("Open a local Orca workspace.")}</Text> : null}
           {s?.workspace ? <Text>{t('Target workspace')} · {s.workspace.name} · {s.workspace.path}</Text> : null}
+          {s?.dispatchBlocked && p?.state !== 'dispatch_unknown' ? <Callout tone="warning" title={t("The dispatch outcome is unknown. Inspect Orca before starting anything again.")} /> : null}
           <Text muted size="xs">{t("Drafts are saved locally for this workspace. The key field is never saved.")}</Text>
           <Select label={t("Agent")} disabled={read(launching)} value={read(agent)} options={[{ value: 'auto', label: t('Let JEV choose') }, ...agentOptions]} onChange={v => { void cancel(); set(agent, v as Agent | 'auto') }} />
           <Textarea label={t("Task description")} disabled={read(launching)} value={read(task)} rows={6} maxLength={TASK_BYTES} placeholder={t("A short task description without secrets or source code")} onChange={v => { void cancel(); set(task, v) }} />
           {taskWarning ? <Text tone="warning" size="sm">{t(taskWarning)}</Text> : null}
-          <Row gap="sm" wrap><Button icon="branch" disabled={waiting || !!read(uncertain) || !read(task).trim() || bytes(read(task)) > TASK_BYTES || !s?.workspace} onPress={route}>{t("Select profile")}</Button><Button variant="ghost" disabled={read(launching) || (!waiting && (!p || p.state !== 'shadow'))} onPress={cancel}>{t("Cancel selection")}</Button></Row>
+          <Row gap="sm" wrap><Button icon="branch" disabled={waiting || !!s?.dispatchBlocked || !!pendingDispatch(s?.workspace) || !read(task).trim() || bytes(read(task)) > TASK_BYTES || !s?.workspace} onPress={route}>{t("Select profile")}</Button><Button variant="ghost" disabled={read(launching) || (!waiting && (!p || p.state !== 'shadow'))} onPress={cancel}>{t("Cancel selection")}</Button></Row>
           {waiting ? <Spinner label={t("Working")} /> : null}
           {p ? <Card title={p.profile.model} description={[p.profile.agent, p.profile.effort ?? (p.profile.agent === 'cursor' ? t("effort encoded in the Cursor ID") : null)].filter(Boolean).join(' · ')}>
             <Stack gap="sm">
@@ -336,7 +356,7 @@ export default function Panel() {
               {read(boundPlan) !== p.id && p.state === 'shadow' ? <Text tone="warning">{t("Select a profile again for the current task.")}</Text> : null}
               {!s?.config.execution ? <Button variant="ghost" onPress={() => set(tab, 'settings')}>{t("Enable execution in Settings.")}</Button> : null}
               {!p.evidence.verified ? <Text tone="warning">{t("Dispatch blocked: verify the exact pair using agent metadata.")}</Text> : null}
-              <Button icon="play" disabled={!!read(uncertain) || read(boundPlan) !== p.id || !read(task).trim() || waiting || !s?.config.execution || !p.evidence.verified || p.state !== 'shadow'} onPress={launch}>{t("Launch through Orca")}</Button>
+              <Button icon="play" disabled={!!s?.dispatchBlocked || !!pendingDispatch(s?.workspace) || read(boundPlan) !== p.id || !read(task).trim() || waiting || !s?.config.execution || !p.evidence.verified || p.state !== 'shadow'} onPress={launch}>{t("Launch through Orca")}</Button>
               {p.state === 'submitted' ? <Text tone="success">{t("Orca accepted the dispatch. The model that actually responds is not yet verified.")}</Text> : null}
               {p.state === 'dispatch_unknown' ? <Text tone="warning">{t("The dispatch outcome is unknown. Inspect Orca before starting anything again.")}</Text> : null}
             </Stack>

@@ -19,6 +19,8 @@ const reasons = new Set([
   'step_timeout', 'repair_limit', 'analysis_needs_input', 'operation_failed', 'prompt_too_large', 'review_required', 'ledger_locked',
   'invalid_probabilities', 'plan_changed', 'invalid_ledger', 'ledger_path_refused', 'endpoint_refused',
   'invalid_response_limit', 'invalid_key', 'request_timeout', 'request_cancelled', 'http_unavailable', 'response_too_large',
+  'launch_timeout', 'launch_interrupted', 'command_output_too_large', 'command_unavailable',
+  'launch_invalid_receipt', 'launch_unconfirmed', 'launch_refused',
 ])
 const stages = new Set(['prepare', 'observe', 'report', 'dispatch'])
 
