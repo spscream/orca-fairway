@@ -40,9 +40,21 @@ The JEV allowance is shared and persists across plans. **Unlimited JEV decisions
 
 Orca must remain running. The panel refreshes automatically. If the plugin worker stops or restarts, resume explicitly. Fairway monitors structured chats by session, agent, and workspace. Terminal agents use `terminal wait --for tui-idle`. Fairway pauses when completion cannot be confirmed. A live end-to-end run of every adapter remains unverified.
 
-Changing or removing the key revokes prepared routing decisions, including saved decisions. Local ledger updates use a shared lock and preserve the accumulated attempts and reserve across migration. New paid decisions pause if the ledger disappears or a lock remains after a failure. To recover, confirm the lock no longer has an active owner, preserve the ledger files, and restore consistent accounting.
+Changing or removing the key revokes prepared routing decisions, including saved decisions. Local ledger updates preserve accumulated attempts and reserves across migration.
 
 Executor sessions remain in the Orca project after the plan finishes. Fairway retains each result and its session association. Use the controls in the Orca project list to manage the visibility of completed sessions.
+
+## Recover a legacy ledger lock
+
+The ledger and dispatch journals share a lock across local worktrees. New workers use `/usr/bin/lockf` on macOS and `/usr/bin/flock` or `/bin/flock` on Linux. If the helper is unavailable, operations requiring the lock fail with `ledger_lock_unavailable`. Install or restore the system helper before retrying. The operating system releases the lock when the worker dies. Leave `ledger.lock.guard` in place, along with any regular `ledger.lock` file linked to it. The next worker can recover that link under the kernel lock.
+
+Older workers created an empty directory named `ledger.lock`. It contains no owner metadata, and its age cannot establish whether a process still holds it. New workers honor this directory and may return `ledger_locked` in any worktree sharing the ledger. If it remains after an unexpected shutdown, recover it as follows.
+
+1. Quit every Orca instance and stop all Fairway workers and standalone processes using this account's accounting directory. Keep them stopped during recovery. If you cannot establish that they are stopped, leave the lock in place.
+2. Preserve `ledger.json`, `ledger.initialized`, `ledger.lock.guard`, and all `dispatch-*.json` files. Check that `ledger.lock` is an empty legacy directory. Remove only that directory with `rmdir "$HOME/.config/fairway-for-orca/accounting/ledger.lock"`. If `rmdir` fails, leave the path in place and investigate.
+3. Restart Orca and refresh Fairway status. If a dispatch outcome remains unknown, inspect the existing session in Orca before taking further action. Any missing initialized ledger needs separate recovery from a known-good copy.
+
+For temporary contention, refresh Fairway status after the owner releases the lock. The worker retries startup recovery on that request and keeps saved automatic execution paused.
 
 ## Profile levels
 

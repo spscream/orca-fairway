@@ -139,6 +139,22 @@ test('shadow mode and unknown dispatches cannot authorize or restart automatic e
   const w = await f.flows.route(id, 'first', workspace); w.runs.first!.state = 'dispatch_unknown'; await f.store.set('workflow:' + id, w)
   await assert.rejects(f.automatic.start(id, workspace), /workflow_running/); assert.equal(f.launches, 0)
 })
+test('a paused unknown coordinator blocks its workspace while another automatic workflow can start', async () => {
+  const f = fixture(), task = 'Synthetic task'
+  const stub = f.runtime.launch
+  f.runtime.launch = async (...args) => { await stub(...args); return { code: 1, stdout: '{}' } }
+  const first = await f.automatic.startFromTask(task, f.config.fallback, workspace)
+  assert.equal((await f.automatic.tick())?.automatic?.reason, 'dispatch_unknown')
+  await assert.rejects(f.automatic.startFromTask(task, f.config.fallback, workspace), /automatic_workflow_active/)
+  const other = { ...workspace, id: 'other', path: '/synthetic-other' }
+  f.runtime.launch = stub
+  const second = await f.automatic.startFromTask(task, f.config.fallback, other)
+  assert.equal((await f.automatic.tick())?.coordinator.state, 'submitted')
+  assert.equal((await f.automatic.active())?.id, second.id)
+  assert.equal((await f.flows.current(workspace))?.id, first.id)
+  assert.equal((await f.flows.current(workspace))?.coordinator.state, 'dispatch_unknown')
+  assert.equal(f.launches, 2)
+})
 test('authorization expiry during routing and corrupt launch limits fail before executor dispatch', async () => {
   const f = fixture(), id = await f.create(); await f.automatic.start(id, workspace)
   f.runtime.verify = async () => { f.advance(2 * 60 * 60_000); return { verified: true, source: 'synthetic' } }

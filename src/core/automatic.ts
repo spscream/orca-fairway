@@ -1,7 +1,7 @@
 import { savedId } from './saved-plan.ts'
 import { routingBudget, routingFailure } from './routing-budget.ts'
 import { atLeastFallback } from './profile-level.ts'
-import { digest, Engine } from './engine.ts'
+import { digest, Engine, workspaceDigest } from './engine.ts'
 import { record, requireThat, RouterError } from './config.ts'
 import { Workflows, type AutomaticReason, type AutomaticState, type Workflow } from './workflow.ts'
 import type { Runtime, Store, Workspace } from './types.ts'
@@ -35,19 +35,20 @@ export class Automatic {
     const w = await this.flows.get(active.id, active.workspace)
     if (!w.cancelled && w.automatic?.state === 'running') await this.mark(w, 'paused', 'interrupted')
   }
-  private async ensureAvailable(id?: string): Promise<void> {
+  private async ensureAvailable(workspace: Workspace, id?: string): Promise<void> {
     const previous = await this.active()
     if (previous && previous.id !== id) {
       const old = await this.flows.get(previous.id, previous.workspace)
+      const sameWorkspace = workspaceDigest(old.workspace) === workspaceDigest(workspace)
       requireThat(old.cancelled || old.automatic?.state !== 'running', 'automatic_workflow_active')
       if (old.automatic?.endToEnd && !old.approvedHash) {
-        requireThat(!['dispatch_pending', 'dispatch_unknown'].includes(old.coordinator.state), 'automatic_workflow_active')
+        requireThat(!sameWorkspace || !['dispatch_pending', 'dispatch_unknown'].includes(old.coordinator.state), 'automatic_workflow_active')
         if (old.coordinator.state === 'submitted') {
           requireThat(await this.runtime.observe?.(old.coordinator, old.workspace) === 'done', 'automatic_workflow_active')
         }
       }
       for (const run of Object.values(old.runs)) {
-        requireThat(!['dispatch_pending', 'dispatch_unknown'].includes(run.state), 'automatic_workflow_active')
+        requireThat(!sameWorkspace || !['dispatch_pending', 'dispatch_unknown'].includes(run.state), 'automatic_workflow_active')
         if (run.state === 'submitted') {
           const observed = run.turnEnded ? 'done' : run.plan && await this.runtime.observe?.(run.plan, old.workspace)
           requireThat(observed === 'done', 'automatic_workflow_active')
@@ -64,7 +65,7 @@ export class Automatic {
   }
   startFromTask(task: string, profileId: string | undefined, workspace: Workspace, routingBrief?: string): Promise<Workflow> {
     return this.serial(async () => {
-      await this.ensureAvailable()
+      await this.ensureAvailable(workspace)
       const config = await this.engine.config()
       requireThat(config.execution, 'execution_disabled')
       const epoch = this.pauseEpoch
@@ -77,17 +78,19 @@ export class Automatic {
   }
   start(id: string, workspace: Workspace): Promise<Workflow> {
     return this.serial(async () => {
-      await this.ensureAvailable(id)
+      await this.ensureAvailable(workspace, id)
       const config = await this.engine.config(); requireThat(config.execution, 'execution_disabled')
       let w = await this.flows.get(id, workspace)
       requireThat(!w.cancelled, 'workflow_not_ready')
       if (w.automatic?.endToEnd && w.approvedHash === null) {
         requireThat(w.automatic.state === 'paused' && !['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(w.coordinator.state), 'workflow_not_ready')
+        requireThat(!await this.engine.dispatchBlocked(workspace), 'dispatch_blocked')
         return this.activate(w, { ...w.automatic, state: 'running', reason: null, configHash: digest(config), expiresAt: this.now() + 2 * 60 * 60_000 })
       }
       requireThat(w.analysis, 'workflow_not_ready')
       if (!Object.values(w.runs).some(run => run.state === 'submitted')) requireThat(routingBudget(config, await this.engine.ledger(), w).sufficient, 'automatic_budget_exhausted')
       requireThat(!Object.values(w.runs).some(r => ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(r.state)), 'workflow_running')
+      requireThat(!await this.engine.dispatchBlocked(workspace), 'dispatch_blocked')
       if (!w.approvedHash) w = await this.flows.approve(id, workspace)
       requireThat(w.approvedHash === digest(w.analysis), 'workflow_not_ready')
       const remaining = w.analysis!.steps.filter(s => w.runs[s.id]?.state !== 'completed')
@@ -99,7 +102,7 @@ export class Automatic {
   }
   async pauseFor(id: string, workspace: Workspace): Promise<Workflow> {
     const active = this.target ?? await this.active()
-    requireThat(active?.id === id && digest(active.workspace) === digest(workspace), 'workflow_workspace_changed')
+    requireThat(active?.id === id && workspaceDigest(active.workspace) === workspaceDigest(workspace), 'workflow_workspace_changed')
     const paused = await this.pause(); requireThat(paused, 'workflow_not_ready'); return paused
   }
   async pause(reason: AutomaticReason = 'paused'): Promise<Workflow | null> {
@@ -213,7 +216,6 @@ export class Automatic {
         const latest = await this.engine.config()
         if (digest(latest) !== a.configHash || !latest.execution) return this.mark(w, 'paused', 'settings_changed')
         stage = 'dispatch'
-        w = await this.flows.automatic(w.id, w.workspace, { ...w.automatic!, reason: null, dispatches: a.dispatches + 1 })
         try {
           w = await this.flows.launch(w.id, step.id, w.workspace, true, () => {
             requireThat(!this.stopped && !this.controller?.signal.aborted, 'dispatch_paused')
@@ -225,12 +227,16 @@ export class Automatic {
           const cancelledBeforeDispatch = this.stopped && current.runs[step.id]?.state === 'planned'
           if (!cancelledBeforeDispatch && !['dispatch_paused', 'dispatch_expired'].includes(error.code)) throw error
           return this.flows.automatic(w.id, w.workspace, {
-            ...current.automatic!, state: 'paused', reason: error.code === 'dispatch_expired' ? 'expired' : 'paused', dispatches: a.dispatches
+            ...current.automatic!, state: 'paused', reason: error.code === 'dispatch_expired' ? 'expired' : 'paused'
           })
         }
         if (w.runs[step.id]!.state !== 'submitted') return this.mark(w, 'paused', 'dispatch_unknown')
         return w
-      } catch (error) { return this.mark(await this.flows.get(w.id, w.workspace), 'paused', error instanceof RouterError && error.code === 'workflow_prompt_too_large' ? 'prompt_too_large' : 'operation_failed', stage) }
+      } catch (error) {
+        const code = error instanceof RouterError ? error.code : ''
+        return this.mark(await this.flows.get(w.id, w.workspace), 'paused',
+          code === 'workflow_prompt_too_large' ? 'prompt_too_large' : code === 'dispatch_blocked' ? 'dispatch_unknown' : 'operation_failed', stage)
+      }
       finally { this.controller = null; this.planId = null }
     })
   }

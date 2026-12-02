@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { record, requireThat, validateProfile } from './config.ts'
 import { validDispatch } from './launch-receipt.ts'
 import type { Plan } from './types.ts'
@@ -22,4 +24,20 @@ export function savedPlan(v: unknown, id?: string): Plan {
     ['shadow', 'cancelled', 'dispatch_pending', 'submitted', 'dispatch_unknown', 'dispatch_failed'].includes(v.state as string) &&
     (v.dispatch === undefined || v.state === 'submitted' && validDispatch(v.dispatch)), 'invalid_plan')
   return v as unknown as Plan
+}
+
+function planIdentity({ state: _state, dispatch: _dispatch, ...identity }: Plan) { return identity }
+
+export function samePlan(a: Plan, b: Plan): boolean {
+  return isDeepStrictEqual(planIdentity(a), planIdentity(b))
+}
+
+export function planFingerprint(plan: Plan): string {
+  const normalized = JSON.stringify(planIdentity(plan), (_key, value: unknown) =>
+    record(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)
+  return createHash('sha256').update(normalized).digest('hex')
+}
+
+export function confirmedDispatch(plan: Plan): plan is Plan & { state: 'submitted' | 'dispatch_failed' } {
+  return plan.evidence.verified && (plan.state === 'dispatch_failed' || (plan.state === 'submitted' && plan.dispatch !== undefined))
 }

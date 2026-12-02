@@ -28,7 +28,7 @@ The `agent.launch.before` hook is not used: it lacks task text and has a short d
 
 Verification distinguishes configured, dispatched, and observed values. A catalog does not prove account quota or entitlement. An accepted dispatch does not establish the responding model; observed fields remain unknown.
 
-Routing decisions expire after ten minutes and bind task, configuration, and workspace hashes. Configuration changes and cancellation abort pending requests. `dispatch_pending` is persisted before the CLI call. Uncertain execution is never blindly retried. Expired plan metadata remains in own storage; audit is bounded to 200 events.
+Routing decisions expire after ten minutes and bind task, configuration, and workspace hashes. Configuration changes and cancellation abort pending requests. The workspace journal records `pre_call` before writing `dispatch_pending`. Before calling Orca, the worker persists an independent per-workspace barrier and records `on_boundary` in the journal. A surviving barrier blocks dispatch if the journal is missing or disagrees with it. With matching records, only a confirmed canonical outcome resolves the boundary. Workflow reads reconcile `pre_call` under the dispatch lock before comparing the workflow and its canonical plan, including when the workflow intent was never written. Status exposes the latest 16 rollback proofs per worktree, matched by plan ID and attempt ID, even after another launch. Panels use these proofs only while dispatch is unblocked. Expired plan metadata remains in own storage. Audit is bounded to 200 events.
 
 All routes share conservative persistent JEV accounting, including failures. This is a local decision budget, not an account-wide OpenRouter limit or execution-provider budget.
 

@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, unlink } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_CONFIG } from '../src/core/config.ts'
@@ -8,6 +11,81 @@ import { Engine } from '../src/core/engine.ts'
 import { withDiskLedger } from '../src/core/ledger-store.ts'
 import { RESERVATION_MICROUSD } from '../src/core/limits.ts'
 import type { Runtime, Store, Transport } from '../src/core/types.ts'
+
+test('an old live or killed legacy owner requires explicit quiescent recovery', async () => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'fairway-legacy-lock-'))
+  const lock = join(directory, 'ledger.lock')
+  const store = withDiskLedger({ get: async () => null, set: async () => {} }, directory)
+  const account = join(directory, 'ledger.json')
+  const journal = join(directory, 'dispatch-' + 'a'.repeat(64) + '.json')
+  await writeFile(account, '{"calls":1,"reservedMicrousd":13108}')
+  await writeFile(journal, 'true')
+  const legacy = spawn(process.execPath, ['-e', `
+    const fs = require('node:fs')
+    fs.mkdirSync(process.argv[1], { mode: 0o700 })
+    fs.writeSync(1, 'held')
+    setInterval(() => {}, 1000)
+  `, lock], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const exited = once(legacy, 'exit')
+  try {
+    await once(legacy.stdout, 'data', { signal: AbortSignal.timeout(5000) })
+    await utimes(lock, new Date(0), new Date(0))
+    const owner = await lstat(lock, { bigint: true })
+    await assert.rejects(store.exclusive!(async () => assert.fail('legacy owner was bypassed')), /ledger_locked/)
+    assert.equal((await lstat(lock, { bigint: true })).ino, owner.ino)
+    assert.equal(legacy.kill('SIGKILL'), true)
+    assert.deepEqual(await exited, [null, 'SIGKILL'])
+    await assert.rejects(store.exclusive!(async () => assert.fail('legacy directory was bypassed')), /ledger_locked/)
+    assert.equal((await lstat(lock, { bigint: true })).ino, owner.ino)
+    const unexpected = join(lock, 'unexpected')
+    await writeFile(unexpected, '')
+    await assert.rejects(rmdir(lock), { code: 'ENOTEMPTY' })
+    await unlink(unexpected)
+    await rmdir(lock)
+    await store.exclusive!(async () => {
+      assert.equal((await lstat(lock)).isFile(), true)
+      assert.deepEqual({ ...await store.get('ledger') as object }, { calls: 1, reservedMicrousd: 13108 })
+      assert.equal(await store.get('dispatchBlocked:' + 'a'.repeat(64)), true)
+    })
+    assert.equal(await readFile(account, 'utf8'), '{"calls":1,"reservedMicrousd":13108}')
+    assert.equal(await readFile(journal, 'utf8'), 'true')
+  } finally {
+    if (legacy.exitCode === null && legacy.signalCode === null) legacy.kill('SIGKILL')
+    await exited
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('Linux without either flock executable fails closed without creating or changing a legacy lock', {
+  skip: process.platform !== 'linux' || ['/usr/bin/flock', '/bin/flock'].some(path => existsSync(path)),
+}, async () => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'fairway-no-flock-'))
+  const lock = join(directory, 'ledger.lock')
+  const store = withDiskLedger({ get: async () => null, set: async () => {} }, directory)
+  const acquire = () => store.exclusive!(async () => assert.fail('operation proceeded without a kernel lock'))
+  try {
+    await assert.rejects(acquire(), { message: 'ledger_lock_unavailable' })
+    await assert.rejects(lstat(lock), { code: 'ENOENT' })
+    await mkdir(lock, { mode: 0o700 })
+    const owner = await lstat(lock)
+    await assert.rejects(acquire(), { message: 'ledger_lock_unavailable' })
+    assert.equal((await lstat(lock)).ino, owner.ino)
+    assert.equal((await lstat(lock)).isDirectory(), true)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('unlock preserves a replacement at the lock path', async () => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'fairway-lock-replacement-'))
+  const lock = join(directory, 'ledger.lock')
+  const store = withDiskLedger({ get: async () => null, set: async () => {} }, directory)
+  try {
+    await assert.rejects(store.exclusive!(async () => {
+      await rename(lock, join(directory, 'original'))
+      await mkdir(lock)
+    }), /ledger_lock_lost/)
+    assert.equal((await lstat(lock)).isDirectory(), true)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
 
 test('independent stores share one durable JEV reservation and a missing migrated ledger fails closed', async () => {
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'fairway-ledger-'))
@@ -33,6 +111,61 @@ test('independent stores share one durable JEV reservation and a missing migrate
     for (const engine of engines) assert.deepEqual({ ...await engine.ledger() }, { calls: 2, reservedMicrousd: 2 * RESERVATION_MICROUSD })
     await unlink(join(directory, 'ledger.json'))
     for (const engine of engines) await assert.rejects(engine.ledger(), /invalid_ledger/)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('a surviving barrier blocks another worker with stale host storage after loss of the dispatch journal', async () => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'fairway-dispatch-'))
+  const config = { ...DEFAULT_CONFIG, execution: true }
+  const host = () => {
+    const values = new Map<string, unknown>([['config', config]])
+    return {
+      keys: async () => [...values.keys()],
+      get: async key => structuredClone(values.get(key) ?? null),
+      set: async (key, value) => { values.set(key, structuredClone(value)) },
+    } satisfies Store
+  }
+  const firstHost = host()
+  const write = firstHost.set
+  firstHost.set = async (key, value) => {
+    if (key.startsWith('plan:') && (value as { state: string }).state === 'dispatch_unknown') throw new Error('synthetic write failure')
+    await write(key, value)
+  }
+  let launches = 0
+  const runtime: Runtime = {
+    verify: async () => ({ verified: true, source: 'synthetic' }),
+    launch: async () => { launches++; return { code: 1, stdout: '{}' } },
+  }
+  const engine = (store: Store) => new Engine(withDiskLedger(store, directory), runtime, async () => null)
+  const workspace = { id: 'synthetic', path: '/synthetic', host: 'local' as const }, task = 'Synthetic task'
+  try {
+    const first = engine(firstHost), secondHost = host()
+    const a = await first.plan(task, 'codex', workspace)
+    const b = await engine(secondHost).plan(task, 'codex', workspace)
+    await assert.rejects(first.launch(a.id, task, workspace), /synthetic write failure/)
+    assert.equal((await firstHost.get('plan:' + a.id) as { state: string }).state, 'dispatch_pending')
+    const restarted = engine(secondHost)
+    assert.equal(launches, 1)
+    const hash = a.workspaceHash
+    const journal = join(directory, `dispatch-${hash}.json`)
+    const barrier = join(directory, `dispatch-boundary-${hash}.json`)
+    const savedBarrier = await readFile(barrier, 'utf8')
+    assert.deepEqual(JSON.parse(savedBarrier), JSON.parse(await readFile(journal, 'utf8')))
+    await assert.rejects(restarted.launch(b.id, task, workspace), /dispatch_blocked/)
+    await writeFile(journal, 'false')
+    await assert.rejects(restarted.launch(b.id, task, workspace), /dispatch_blocked/)
+    await unlink(journal)
+    assert.equal(await secondHost.get('plan:' + a.id), null)
+    assert.equal(await restarted.dispatchBlocked(workspace), true)
+    await assert.rejects(restarted.launch(b.id, task, workspace), /dispatch_blocked/)
+    await assert.rejects(restarted.plan(task, 'auto', workspace), /dispatch_blocked/)
+    assert.equal(await readFile(barrier, 'utf8'), savedBarrier)
+    await assert.rejects(lstat(journal), { code: 'ENOENT' })
+    assert.equal(launches, 1)
+    const sibling = { ...workspace, path: '/another-synthetic-worktree' }
+    const c = await restarted.plan(task, 'codex', sibling)
+    assert.equal((await restarted.launch(c.id, task, sibling)).state, 'dispatch_unknown')
+    assert.equal(launches, 2)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 

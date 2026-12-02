@@ -33,7 +33,8 @@ export function automaticPanel(s: Status | null, action: (action: WorkflowAction
   const budgetBlocked = !allowance.sufficient && !hasSubmitted, keyBlocked = !!s?.config.live && !s.keyPresent && !hasSubmitted
   const recordedCause = a?.reason === 'routing_failed' ? storedRoutingFailure(w) : a?.reason
   const cause = (recordedCause === 'budget_exhausted' && allowance.sufficient) || (recordedCause === 'checks_failed' && !hasSubmitted) ? 'paused' : recordedCause
-  const blocked = w.analysis.questions.length > 0 || w.analysis.sources.some(source => source.status !== 'read') || Object.values(w.runs).some(run => ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(run.state))
+  const blocked = s?.dispatchBlocked || ['dispatch_pending', 'dispatch_unknown'].includes(w.coordinator.state) ||
+    w.analysis.questions.length > 0 || w.analysis.sources.some(source => source.status !== 'read') || Object.values(w.runs).some(run => ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(run.state))
   const reportCheck = s?.reportCheck
   const issue = reportCheck?.issue
   const reportRules = {

@@ -6,7 +6,7 @@ import type { Status } from './protocol.ts'
 import type { Workflow } from './core/workflow.ts'
 import { locales, translate } from './core/i18n.ts'
 const example: Plan = { id: 'a'.repeat(36), profile: DEFAULT_CONFIG.profiles[0]!, reason: 'offline', confidence: null, createdAt: 1, expiresAt: 9999999999999, configHash: '', taskHash: '', workspaceHash: '', evidence: { verified: true, source: 'synthetic_metadata' }, costUsd: null, reservedMicrousd: 0, state: 'shadow', observedModel: null, observedEffort: null }
-function status(execution = false): Status { return { config: { ...DEFAULT_CONFIG, execution }, ledger: { calls: 0, reservedMicrousd: 0 }, keyPresent: false, workspace: { id: 'synthetic', path: '/synthetic-project', name: 'Synthetic project' }, lastPlan: null, bridgePath: null, workflow: null, balance: null } }
+function status(execution = false): Status { return { config: { ...DEFAULT_CONFIG, execution }, ledger: { calls: 0, reservedMicrousd: 0 }, keyPresent: false, workspace: { id: 'synthetic', path: '/synthetic-project', name: 'Synthetic project' }, lastPlan: null, dispatchBlocked: false, bridgePath: null, workflow: null, balance: null } }
 test('panel defaults to shadow and picking a profile never launches', async () => {
   let launches = 0
   const host = mockHost({ requests: { 'fairway.status': () => status(), 'fairway.plan': () => example, 'fairway.cancel': () => ({ cancelled: true }), 'fairway.launch': () => { launches++; return { ...example, state: 'submitted' } } } })
@@ -273,6 +273,113 @@ test('F04/F05: restored plans are read only; lost launch responses stay blocked 
   assert.ok(JSON.stringify(view.tree()).includes('The dispatch outcome is unknown. Inspect Orca'))
   assert.equal(launches, 1); await view.unmount()
 })
+test('a returned unknown launch outcome blocks fresh routing after a remount', async () => {
+  let launches = 0, routes = 0
+  const unknown = { ...example, state: 'dispatch_unknown' as const }
+  const host = mockHost({ requests: {
+    'fairway.status': () => ({ ...status(true), lastPlan: launches ? unknown : null, dispatchBlocked: launches > 0 }),
+    'fairway.plan': () => { routes++; return example },
+    'fairway.cancel': () => ({ cancelled: true }),
+    'fairway.launch': () => { launches++; return unknown },
+  } })
+  let view = await mount(panel, { host })
+  await view.type({ label: 'Task description' }, 'Synthetic'); await view.press({ text: 'Select profile' })
+  await view.press({ text: 'Launch through Orca' })
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, true)
+  await view.unmount(); view = await mount(panel, { host })
+  assert.equal(view.find({ text: 'Launch through Orca' })?.props.disabled, true)
+  await view.type({ label: 'Task description' }, 'Synthetic')
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, true)
+  await view.press({ label: 'Workflow', type: 'IconButton' })
+  await view.type({ label: 'Coordinator task' }, 'Synthetic')
+  assert.equal(view.find({ text: 'Prepare analysis' })?.props.disabled, true)
+  assert.equal(view.find({ text: 'Run to result' })?.props.disabled, true)
+  assert.equal(routes, 1); assert.equal(launches, 1)
+  await view.unmount()
+})
+test('Task unlocks only after a fresh status proves rollback for the matching attempt', async () => {
+  let attempt: string | undefined, launches = 0
+  let rollback: NonNullable<Status['dispatchRollbacks']>[number] | undefined, blocked = false
+  let lastPlan = example
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'fairway.status': () => ({ ...status(true), lastPlan, dispatchBlocked: blocked, ...(rollback ? { dispatchRollbacks: [rollback] } : {}) }),
+    'fairway.plan': () => example,
+    'fairway.launch': input => {
+      attempt = input.attemptId
+      launches++
+      throw new Error('synthetic timeout')
+    },
+  } }) })
+  await view.type({ label: 'Task description' }, 'Synthetic')
+  await view.press({ text: 'Select profile' })
+  await view.press({ text: 'Launch through Orca' })
+  assert.ok(attempt)
+  assert.equal(view.find({ text: 'Launch through Orca' })?.props.disabled, true)
+  rollback = { planId: example.id, attemptId: 'previous-attempt' }
+  await view.press({ text: 'Refresh status' })
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, true)
+  rollback.attemptId = attempt!
+  blocked = true
+  await view.press({ text: 'Refresh status' })
+  assert.equal(view.find({ text: 'Launch through Orca' })?.props.disabled, true)
+  blocked = false
+  lastPlan = { ...example, state: 'dispatch_pending' }
+  await view.press({ text: 'Refresh status' })
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, true)
+  lastPlan = example
+  await view.press({ text: 'Refresh status' })
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, false)
+  assert.equal(view.find({ text: 'Launch through Orca' })?.props.disabled, false)
+  assert.equal(launches, 1)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+test('Task can select again after another dispatch completes when status still proves its rollback', async () => {
+  const newer = { ...example, id: 'b3da9d54-c9cf-4ade-8b72-16198429f742' }
+  let lastPlan = example, rollback: NonNullable<Status['dispatchRollbacks']>[number] | undefined, blocked = false, routes = 0
+  const attempts: { id: string; attemptId?: string }[] = []
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'fairway.status': () => ({ ...status(true), lastPlan, dispatchBlocked: blocked, dispatchRollbacks: [
+      ...(rollback ? [rollback] : []), { planId: newer.id, attemptId: 'newer-attempt' },
+    ] }),
+    'fairway.plan': () => ++routes === 1 ? example : newer,
+    'fairway.cancel': () => ({ cancelled: true }),
+    'fairway.launch': ({ id, attemptId }) => {
+      attempts.push({ id, attemptId })
+      if (id === example.id) throw new Error('synthetic timeout')
+      return { ...newer, state: 'dispatch_failed' }
+    },
+  } }) })
+  await view.type({ label: 'Task description' }, 'Synthetic')
+  await view.press({ text: 'Select profile' })
+  await view.press({ text: 'Launch through Orca' })
+  const { attemptId } = attempts[0]!
+  assert.ok(attemptId)
+  lastPlan = { ...newer, state: 'submitted' }
+  for (const proof of [undefined, { planId: example.id, attemptId: 'another-attempt' }, { planId: newer.id, attemptId }]) {
+    rollback = proof
+    await view.press({ text: 'Refresh status' })
+    assert.equal(view.find({ text: 'Select profile' })?.props.disabled, true)
+    assert.equal(view.find({ text: 'Launch through Orca' })?.props.disabled, true)
+  }
+  rollback = { planId: example.id, attemptId }
+  blocked = true
+  await view.press({ text: 'Refresh status' })
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, true)
+  blocked = false
+  await view.press({ text: 'Refresh status' })
+  assert.equal(view.find({ text: 'Select profile' })?.props.disabled, false)
+  assert.equal(view.find({ text: 'Launch through Orca' })?.props.disabled, true)
+  assert.equal(attempts.length, 1)
+  await view.press({ text: 'Select profile' })
+  await view.press({ text: 'Launch through Orca' })
+  assert.equal(attempts.length, 2)
+  assert.equal(attempts[1]!.id, newer.id)
+  assert.ok(attempts[1]!.attemptId)
+  assert.notEqual(attempts[1]!.attemptId, attemptId)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
 test('F08: balance errors are local and a successful retry clears them without erasing another error', async () => {
   let reads = 0
   const view = await mount(panel, { host: mockHost({ requests: {
@@ -356,6 +463,38 @@ test('F04/F06: lost workflow launch reply locks dispatches and survives remount 
   assert.ok(JSON.stringify(view.tree()).includes('The dispatch outcome is unknown. Further dispatch'))
   assert.equal(actions, 1); assert.deepEqual(view.errors, []); await view.unmount()
 })
+test('Workflow unlocks a rolled-back coordinator or subtask using the matching status', async () => {
+  for (const action of ['launchCoordinator', 'launch'] as const) {
+    const coordinator = action === 'launchCoordinator'
+    const workflow = coordinator ? { ...auditedWorkflow(), coordinator: example, analysis: null, approvedHash: null, runs: {} } : auditedWorkflow()
+    const button = coordinator ? 'Launch coordinator through Orca' : 'Launch subtask: one'
+    let attempt: string | undefined, launches = 0, blocked = true
+    let rollback: NonNullable<Status['dispatchRollbacks']>[number] | undefined
+    const view = await mount(panel, { host: mockHost({ requests: {
+      'fairway.status': () => ({ ...status(true), workflow, dispatchBlocked: !!attempt && blocked, ...(rollback ? { dispatchRollbacks: [rollback] } : {}) }),
+      'fairway.workflow.action': input => {
+        assert.equal(input.action, action)
+        attempt = input.attemptId
+        launches++
+        throw new Error('synthetic timeout')
+      },
+    } }), persisted: { plugin: { tab: 'workflow' } } })
+    assert.equal(view.find({ text: button })?.props.disabled, false)
+    await view.press({ text: button })
+    assert.ok(attempt)
+    assert.equal(view.find({ text: button })?.props.disabled, true)
+    blocked = false
+    rollback = { planId: 'other-plan', attemptId: attempt! }
+    await view.press({ text: 'Refresh status' })
+    assert.equal(view.find({ text: button })?.props.disabled, true)
+    rollback.planId = example.id
+    await view.press({ text: 'Refresh status' })
+    assert.equal(view.find({ text: button })?.props.disabled, false)
+    assert.equal(launches, 1)
+    assert.deepEqual(view.errors, [])
+    await view.unmount()
+  }
+})
 test('F07: workflow waiting identifies the operation and prevents duplicate preparation', async () => {
   let resolve!: (value: Workflow) => void
   const request = new Promise<Workflow>(r => { resolve = r })
@@ -407,6 +546,32 @@ test('one automatic-plan action authorizes the graph and hides manual review for
     assert.ok(view.find({ text: 'Pause automatic execution' }))
     assert.equal(view.find({ label: 'Reviewed result: first' }), null)
     assert.ok(JSON.stringify(view.tree()).includes('Waiting for the executor to finish and report checks.'))
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+test('ledger contention does not turn a failed pause into success from an already-paused status', async () => {
+  const workflow = auditedWorkflow('submitted')
+  workflow.automatic = { state: 'running', reason: null, approvedHash: 'approved', configHash: 'synthetic',
+    expiresAt: Date.now() + 100000, dispatches: 1, limit: 2 }
+  let reads = 0
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'fairway.status': () => {
+      reads++
+      return { ...status(true), workflow }
+    },
+    'fairway.workflow.action': input => {
+      assert.equal(input.action, 'pauseAutomatic')
+      workflow.automatic = { ...workflow.automatic!, state: 'paused', reason: 'interrupted' }
+      throw Object.assign(new Error('ledger_locked'), { code: 'ledger_locked' })
+    },
+  } }), persisted: { plugin: { tab: 'workflow' } } })
+  try {
+    const before = reads
+    await view.press({ text: 'Pause automatic execution', type: 'Button' })
+    assert.equal(reads, before)
+    assert.ok(JSON.stringify(view.tree()).includes('The operation did not complete.'))
+    await view.press({ text: 'Refresh status', type: 'Button' })
+    assert.ok(view.find({ text: 'Continue automatically' }))
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })

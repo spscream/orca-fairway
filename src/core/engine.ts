@@ -1,14 +1,22 @@
 import { ROUTING_BRIEF_BYTES } from './limits.ts'
-import { launchReceipt } from './launch-receipt.ts'
+import { classifyLaunchResult } from './launch-receipt.ts'
 import { atLeastFallback } from './profile-level.ts'
-import { parseJson } from './json.ts'
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_CONFIG, record, requireThat, RouterError, validateConfig, validateProfile, validateTask, validateCoordinatorPrompt, validateWorkflowPrompt } from './config.ts'
 import { httpTransport, makeRequest, METADATA_URL, DECISIONS_URL, RESERVATION_MICROUSD, validatePrice, validateAnswer } from './jev.ts'
 import { AGENT_IDS, supportedAgent, type Agent, type Config, type Ledger, type Plan, type Runtime, type Store, type Transport, type Workspace } from './types.ts'
-import { savedPlan, savedId as validPlanId } from './saved-plan.ts'
+import { confirmedDispatch, planFingerprint, samePlan, savedPlan, savedId as validPlanId } from './saved-plan.ts'
+import { dispatchJournal, dispatchRollbacks, DISPATCH_ROLLBACK_LIMIT, type DispatchAttempt, type DispatchJournal } from './dispatch-journal.ts'
 import { DIAGNOSTIC_HISTORY_LIMIT, diagnosticEvent, diagnosticHistory, type DiagnosticEvent } from './diagnostics.ts'
 export const digest = (x: unknown): string => createHash('sha256').update(JSON.stringify(x)).digest('hex')
+export const workspaceDigest = ({ id, path, host }: Workspace): string => digest({ id, path, host })
+const uncertainDispatch = (value: unknown): boolean => record(value) &&
+  (value.state === 'dispatch_pending' || value.state === 'dispatch_unknown')
+interface DispatchStatus {
+  dispatchBlocked: boolean
+  dispatchRollbacks?: DispatchAttempt[]
+}
 
 async function interruptible<T>(action: () => Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted()
@@ -33,6 +41,83 @@ export class Engine {
     const next = tail.then(run, run)
     storeQueues.set(this.store, next.catch(() => {}))
     return next
+  }
+  private async savedDispatchPlan(id: string): Promise<Plan | null> {
+    const value = await this.store.get('plan:' + id)
+    try { return savedPlan(value, id) } catch { return null }
+  }
+  private async legacyOutcome(snapshot: unknown, workspaceHash: string, purpose: Plan['purpose']): Promise<boolean> {
+    let plan: Plan
+    try { plan = savedPlan(snapshot) } catch { return false }
+    if (plan.workspaceHash !== workspaceHash || (plan.purpose !== undefined && plan.purpose !== purpose)) return false
+    const current = await this.savedDispatchPlan(plan.id)
+    return current !== null && samePlan(plan, current) && confirmedDispatch(current)
+  }
+  private async legacyDispatchBlocked(workspaceHash: string): Promise<boolean> {
+    for (const key of await this.store.keys?.() ?? []) {
+      if (!key.startsWith('plan:') && !key.startsWith('workflow:')) continue
+      const saved = await this.store.get(key)
+      if (!record(saved)) continue
+      if (key.startsWith('plan:')) {
+        if (saved.workspaceHash === workspaceHash && uncertainDispatch(saved)) return true
+      } else if (record(saved.workspace) && digest({ id: saved.workspace.id, path: saved.workspace.path, host: saved.workspace.host }) === workspaceHash) {
+        if (uncertainDispatch(saved.coordinator) &&
+          !await this.legacyOutcome(saved.coordinator, workspaceHash, 'coordinator')) return true
+        for (const run of record(saved.runs) ? Object.values(saved.runs) : []) {
+          if (record(run) && uncertainDispatch(run) &&
+            !await this.legacyOutcome(run.plan, workspaceHash, 'workflow')) return true
+        }
+      }
+    }
+    return false
+  }
+  // Called under the same lock that protects the transition to the runtime.
+  private async reconcileDispatch(workspaceHash: string): Promise<DispatchStatus> {
+    const key = 'dispatchBlocked:' + workspaceHash
+    const journal = dispatchJournal(await this.store.get(key))
+    // A legacy true carries no plan ID that could establish a matching outcome.
+    if (typeof journal === 'boolean') return { dispatchBlocked: journal }
+    if (journal === null) {
+      if (await this.legacyDispatchBlocked(workspaceHash)) return { dispatchBlocked: true }
+      await this.store.set(key, false)
+      return { dispatchBlocked: false }
+    }
+    const plan = await this.savedDispatchPlan(journal.planId)
+    if (!plan || plan.workspaceHash !== workspaceHash || planFingerprint(plan) !== journal.planHash) return { dispatchBlocked: true }
+    if (journal.phase === 'on_boundary') {
+      if (!confirmedDispatch(plan)) return { dispatchBlocked: true }
+    } else {
+      if (journal.phase === 'pre_call' && plan.state === 'dispatch_pending')
+        await this.store.set('plan:' + plan.id, { ...plan, state: 'shadow' })
+      else if (plan.state !== 'shadow' && plan.state !== 'cancelled') return { dispatchBlocked: true }
+      if (journal.attemptId) {
+        const rollbackKey = 'dispatchRollbacks:' + workspaceHash
+        const proofs = dispatchRollbacks(await this.store.get(rollbackKey))
+        if (!proofs.some(proof => proof.planId === journal.planId && proof.attemptId === journal.attemptId))
+          await this.store.set(rollbackKey, [...proofs.slice(1 - DISPATCH_ROLLBACK_LIMIT),
+            { planId: journal.planId, attemptId: journal.attemptId }])
+      }
+    }
+    // The matching plan proves resolution even if writing the clear marker fails.
+    await this.store.set(key, false).catch(() => {})
+    return { dispatchBlocked: false }
+  }
+  async dispatchStatus(workspace: Workspace): Promise<DispatchStatus> {
+    return this.readDispatch(workspace, async status => status)
+  }
+  async readDispatch<T>(workspace: Workspace, read: (status: DispatchStatus) => Promise<T>): Promise<T> {
+    return this.serial(async () => {
+      const workspaceHash = workspaceDigest(workspace)
+      const status = await this.reconcileDispatch(workspaceHash)
+      if (!status.dispatchBlocked) {
+        const proofs = dispatchRollbacks(await this.store.get('dispatchRollbacks:' + workspaceHash))
+        if (proofs.length) status.dispatchRollbacks = proofs
+      }
+      return read(status)
+    })
+  }
+  async dispatchBlocked(workspace: Workspace): Promise<boolean> {
+    return (await this.dispatchStatus(workspace)).dispatchBlocked
   }
   async config(): Promise<Config> { return validateConfig((await this.store.get('config')) ?? DEFAULT_CONFIG) }
   async saveConfig(value: unknown): Promise<Config> {
@@ -70,14 +155,15 @@ export class Engine {
       await this.store.set('ledger', { calls: l.calls + 1, reservedMicrousd: l.reservedMicrousd + RESERVATION_MICROUSD })
     })
   }
-  private async audit(event: Record<string, unknown>): Promise<void> {
+  private async appendAudit(event: Record<string, unknown>): Promise<void> {
     const safe = diagnosticEvent({ ...event, at: Date.now() })
     if (!safe) return
-    await this.serial(async () => {
-      // Rewrite the sanitized history on append to repair legacy or malformed storage.
-      const previous = await this.history()
-      await this.store.set('audit', [...previous.slice(1 - DIAGNOSTIC_HISTORY_LIMIT), safe])
-    })
+    // Rewrite the sanitized history on append to repair legacy or malformed storage.
+    const previous = await this.history()
+    await this.store.set('audit', [...previous.slice(1 - DIAGNOSTIC_HISTORY_LIMIT), safe])
+  }
+  private async audit(event: Record<string, unknown>): Promise<void> {
+    return this.serial(() => this.appendAudit(event))
   }
   async history(): Promise<DiagnosticEvent[]> {
     return diagnosticHistory(await this.store.get('audit'))
@@ -105,7 +191,9 @@ export class Engine {
     if (options.profileId !== undefined) requireThat(typeof options.profileId === 'string' && c.profiles.some(p => p.id === options.profileId), 'invalid_profile')
     const candidates = c.profiles.filter(p => (agent === 'auto' || p.agent === agent) && (!options.allowedAgents || options.allowedAgents.includes(p.agent)) && (!options.profileId || p.id === options.profileId))
     requireThat(candidates.length, 'no_profiles_for_agent')
+    const workspaceHash = workspaceDigest(workspace)
     await this.serial(async () => {
+      requireThat(!(await this.reconcileDispatch(workspaceHash)).dispatchBlocked, 'dispatch_blocked')
       requireThat((await this.store.get('plan:' + requestId)) == null, 'duplicate_request')
       await this.store.set('plan:' + requestId, { id: requestId, state: 'planning' })
     })
@@ -147,7 +235,7 @@ export class Engine {
         ...(options.coordinator ? { purpose: 'coordinator' as const } : {}),
         ...(options.workflow ? { purpose: 'workflow' as const } : {}),
         id: requestId, keyRevision, profile, reason: cancelled ? 'cancelled' : reason, confidence,
-        createdAt: Date.now(), expiresAt: Date.now() + 10 * 60_000, configHash: digest(c), taskHash: digest(task), workspaceHash: digest(workspace),
+        createdAt: Date.now(), expiresAt: Date.now() + 10 * 60_000, configHash: digest(c), taskHash: digest(task), workspaceHash,
         evidence, costUsd, reservedMicrousd, state: cancelled ? 'cancelled' : 'shadow', observedModel: null, observedEffort: null
       }
       await this.serial(async () => {
@@ -161,10 +249,16 @@ export class Engine {
   async workflowEvent(flowId: string, state: string, stepId?: string, diagnostic?: { reason: string | null; stage?: string }): Promise<void> {
     await this.audit({ flowId, state, ...(stepId ? { stepId } : {}), ...diagnostic })
   }
-  async launch(id: string, task: string, workspace: Workspace, beforeDispatch?: () => void, expected?: Plan): Promise<Plan> {
+  async launch(id: string, task: string, workspace: Workspace, beforeDispatch?: () => void, expected?: Plan,
+    workflow?: { saveIntent: () => Promise<unknown>; step?: { flowId: string; stepId: string } }, attemptId?: string): Promise<Plan> {
     requireThat(validPlanId(id), 'invalid_plan')
+    requireThat(attemptId === undefined || validPlanId(attemptId), 'invalid_request_id')
     const keyGeneration = this.keyGeneration
-    const p = await this.store.get('plan:' + id)
+    const workspaceHash = workspaceDigest(workspace), dispatchKey = 'dispatchBlocked:' + workspaceHash
+    let p = await this.store.get('plan:' + id)
+    if (record(p) && p.workspaceHash === workspaceHash && p.state === 'dispatch_pending' && !await this.dispatchBlocked(workspace)) {
+      p = await this.store.get('plan:' + id)
+    }
     requireThat(p != null, 'plan_not_found')
     const plan = savedPlan(p, id), config = await this.config()
     if (expected) requireThat(digest(plan) === digest(expected), 'plan_changed')
@@ -173,41 +267,67 @@ export class Engine {
     validateProfile(plan.profile)
     requireThat(config.profiles.some(profile => digest(profile) === digest(plan.profile)), 'profile_changed')
     requireThat(plan.state === 'shadow' && plan.expiresAt > Date.now(), 'plan_not_launchable')
-    requireThat(await this.isCurrent(plan, config) && plan.taskHash === digest(task) && plan.workspaceHash === digest(workspace), 'plan_changed')
+    requireThat(await this.isCurrent(plan, config) && plan.taskHash === digest(task) && plan.workspaceHash === workspaceHash, 'plan_changed')
+    requireThat(!await this.dispatchBlocked(workspace), 'dispatch_blocked')
     requireThat(plan.reason !== 'cancelled' && plan.evidence.verified && (await this.runtime.verify(plan.profile, workspace)).verified, 'profile_unverified')
-    await this.serial(async () => {
+    const { result } = await this.serial(async () => {
       const latest = await this.config()
       requireThat(latest.execution && await this.isCurrent(plan, latest), 'plan_changed')
       const current = await this.store.get('plan:' + id)
       requireThat(record(current) && current.state === 'shadow', 'plan_already_consumed')
       requireThat(digest(savedPlan(current, id)) === digest(plan), 'plan_changed')
-      plan.state = 'dispatch_pending'
-      await this.store.set('plan:' + id, plan)
+      requireThat(!(await this.reconcileDispatch(workspaceHash)).dispatchBlocked, 'dispatch_blocked')
+      const journal = { planId: id, planHash: planFingerprint(plan), phase: 'pre_call', ...(attemptId ? { attemptId } : {}) } satisfies DispatchJournal
+      const boundaryJournal = { ...journal, phase: 'on_boundary' } satisfies DispatchJournal
+      await this.store.set(dispatchKey, journal)
+      let retractBoundary = false
+      try {
+        await this.store.set('plan:' + id, { ...plan, state: 'dispatch_pending' })
+        await workflow?.saveIntent()
+        if (workflow?.step) await this.appendAudit({ ...workflow.step, state: 'step_dispatch_pending' })
+        await this.appendAudit({ id, state: 'dispatch_pending' })
+        retractBoundary = true
+        await this.store.set(dispatchKey, boundaryJournal)
+        const currentConfig = await this.config()
+        const currentKey = await this.isCurrent(plan, currentConfig)
+        // Leave mismatched records in place for subsequent workers to diagnose.
+        retractBoundary = false
+        requireThat(isDeepStrictEqual(dispatchJournal(await this.store.get(dispatchKey)), boundaryJournal), 'invalid_dispatch_state')
+        retractBoundary = true
+        requireThat(currentConfig.execution && currentKey && keyGeneration === this.keyGeneration, 'plan_changed')
+        beforeDispatch?.()
+      } catch (error) {
+        // Retract the boundary only while this worker can prove that it made no call.
+        if (retractBoundary) await this.store.set(dispatchKey, journal)
+        await this.reconcileDispatch(workspaceHash)
+        throw error
+      }
+      // No await between the final cancellation check and invoking the runtime.
+      // Release the storage lock while the runtime is working.
+      return { result: this.callRuntime(plan, task, workspace) }
     })
-    // Persisted intent + audit before starting a process; an unknown outcome is never retried.
-    await this.audit({ id, state: 'dispatch_pending' })
-    const latest = await this.config()
-    const current = await this.isCurrent(plan, latest)
-    try {
-      requireThat(latest.execution && current && keyGeneration === this.keyGeneration, 'plan_changed')
-      beforeDispatch?.()
-    } catch (error) {
-      // Dispatch has not reached the runtime. Restore the intent for an explicit retry.
-      plan.state = 'shadow'
-      await this.serial(() => this.store.set('plan:' + id, plan))
-      throw error
-    }
-    // No await between the cancellation check and handing the request to Orca.
+    const reason = await result
+    await this.serial(async () => {
+      await this.store.set('plan:' + id, plan)
+      if (confirmedDispatch(plan)) await this.reconcileDispatch(workspaceHash)
+    })
+    // The saved outcome governs dispatch even if the final diagnostic cannot be recorded.
+    await this.audit({ id, state: plan.state, ...(reason ? { stage: 'dispatch', reason } : {}) }).catch(() => {})
+    return plan
+  }
+  private async callRuntime(plan: Plan, task: string, workspace: Workspace): Promise<string | undefined> {
+    let reason: string | undefined
     try {
       const result = await this.runtime.launch(plan.profile, task, workspace)
-      let receipt: unknown
-      try { receipt = parseJson(result.stdout) } catch { receipt = null }
-      const confirmed = result.code === 0 ? launchReceipt(receipt) : null
-      if (confirmed) plan.dispatch = confirmed
-      plan.state = confirmed ? 'submitted' : result.code !== 0 ? 'dispatch_failed' : 'dispatch_unknown'
-    } catch { plan.state = 'dispatch_unknown' }
-    await this.serial(() => this.store.set('plan:' + id, plan))
-    await this.audit({ id, state: plan.state })
-    return plan
+      const outcome = classifyLaunchResult(result)
+      plan.state = outcome.state
+      if (outcome.state === 'submitted') plan.dispatch = outcome.dispatch
+      else reason = outcome.reason
+    } catch (error) {
+      plan.state = 'dispatch_unknown'
+      reason = error instanceof RouterError && ['launch_timeout', 'launch_interrupted', 'command_output_too_large'].includes(error.code)
+        ? error.code : 'command_unavailable'
+    }
+    return reason
   }
 }

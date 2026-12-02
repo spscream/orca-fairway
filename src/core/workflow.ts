@@ -1,9 +1,9 @@
 import { ROUTING_BRIEF_BYTES } from './limits.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { basename, isAbsolute } from 'node:path'
-import { savedPlan, savedHash, savedId, unsigned } from './saved-plan.ts'
+import { confirmedDispatch, samePlan, savedPlan, savedHash, savedId, unsigned } from './saved-plan.ts'
 import { randomUUID } from 'node:crypto'
-import { digest, Engine } from './engine.ts'
+import { digest, Engine, workspaceDigest } from './engine.ts'
 import { record, requireThat, RouterError, validateCoordinatorTask, validateCoordinatorPrompt, validateWorkflowPrompt, validateTask } from './config.ts'
 import { MANUAL_REVIEW_BYTES, REPORT_BYTES, REPORT_SUMMARY_BYTES, reportBytes, ResultValidationError, resultInstructions, validateStepResult, type ResultIssue, type StepResult } from './results.ts'
 import { parseJson } from './json.ts'
@@ -31,6 +31,7 @@ export interface Workflow {
   analysisBinding?: string
   artifactLocation?: 'workspace'
   automatic?: AutomaticState
+  dispatchIntent?: { planId: string; charged?: true }
   analysis: Analysis | null; approvedHash: string | null; cancelled: boolean; runs: Record<string, StepRun>
 }
 const automaticReasons = ['budget_exhausted', 'missing_key', 'routing_timeout', 'low_confidence', 'invalid_choice', 'pricing_unbounded', 'http_error', 'paused', 'interrupted', 'settings_changed', 'expired', 'execution_disabled', 'routing_failed', 'unverified', 'dispatch_unknown', 'agent_blocked', 'monitor_unavailable', 'result_missing', 'result_invalid', 'checks_failed', 'legacy_review', 'step_timeout', 'operation_failed', 'prompt_too_large', 'review_required', 'repair_limit', 'analysis_needs_input'] as const
@@ -128,20 +129,26 @@ function referencesCovered(task: string, analysis: Analysis): boolean {
   const references = task.match(/https?:\/\/[^\s<>"']+/g) ?? []
   return references.every(ref => analysis.sources.some(s => s.reference === ref.replace(/[.,;:!?)\]}]+$/, '')))
 }
+const uncertainDispatch = (state: string) => state === 'dispatch_pending' || state === 'dispatch_unknown'
+
+function hasUnconfirmedDispatch(w: Workflow): boolean {
+  const states = [w.coordinator.state, ...Object.values(w.runs).map(run => run.state)]
+  return states.some(uncertainDispatch)
+}
 
 export class Workflows {
   private tail: Promise<unknown> = Promise.resolve()
   constructor(private store: Store, private engine: Engine, private artifacts: Artifacts) {}
   private serial<T>(fn: () => Promise<T>): Promise<T> { const next = this.tail.then(fn, fn); this.tail = next.catch(() => {}); return next }
   async current(workspace: Workspace): Promise<Workflow | null> {
-    const id = await this.store.get('workflowCurrent:' + digest(workspace))
+    const id = await this.store.get('workflowCurrent:' + workspaceDigest(workspace))
     if (id == null) return null
     requireThat(savedId(id), 'invalid_workflow')
     return this.get(id, workspace)
   }
-  private async checkPlan(snapshot: unknown, workspace: Workspace, purpose: Plan['purpose'], pending = false): Promise<Plan> {
+  private async checkPlan(snapshot: unknown, workspace: Workspace, purpose: Plan['purpose'], pending = false): Promise<{ plan: Plan; current: Plan }> {
     const plan = savedPlan(snapshot)
-    requireThat(plan.workspaceHash === digest(workspace) && (plan.purpose === undefined || plan.purpose === purpose), 'invalid_plan')
+    requireThat(plan.workspaceHash === workspaceDigest(workspace) && (plan.purpose === undefined || plan.purpose === purpose), 'invalid_plan')
     const stored = await this.store.get('plan:' + plan.id)
     requireThat(stored != null, 'plan_not_found')
     const current = savedPlan(stored, plan.id)
@@ -149,18 +156,22 @@ export class Workflows {
     const uncertain = pending || plan.state === 'dispatch_pending' || plan.state === 'dispatch_unknown'
     const cancelled = plan.state === 'shadow' && current.state === 'cancelled'
     requireThat(uncertain || cancelled || plan.state === current.state, 'invalid_plan')
-    requireThat(isDeepStrictEqual({ ...current, state: plan.state, dispatch: undefined },
-      { ...plan, dispatch: undefined }), 'invalid_plan')
+    requireThat(samePlan(plan, current), 'invalid_plan')
     if (!uncertain) requireThat(isDeepStrictEqual(plan.dispatch, current.dispatch), 'invalid_plan')
-    return plan
+    return { plan, current }
   }
   async get(id: string, workspace: Workspace): Promise<Workflow> {
     requireThat(savedId(id), 'invalid_workflow')
+    // A crash can leave the canonical plan pending before the workflow intent exists.
+    // Reconcile first and read both records under the dispatch lock.
+    return this.engine.readDispatch(workspace, ({ dispatchBlocked }) => this.readSaved(id, workspace, dispatchBlocked))
+  }
+  private async readSaved(id: string, workspace: Workspace, dispatchBlocked: boolean): Promise<Workflow> {
     const value = await this.store.get('workflow:' + id)
     requireThat(value != null, 'workflow_not_found')
     requireThat(record(value) && value.id === id && record(value.workspace) && value.workspace.host === 'local' &&
       typeof value.workspace.id === 'string' && typeof value.workspace.path === 'string' && value.workspace.path.length > 0, 'invalid_workflow')
-    requireThat(digest(value.workspace) === digest(workspace), 'workflow_workspace_changed')
+    requireThat(value.workspace.id === workspace.id && value.workspace.path === workspace.path && value.workspace.host === workspace.host, 'workflow_workspace_changed')
     requireThat(typeof value.cancelled === 'boolean' && record(value.runs), 'invalid_workflow')
     validateCoordinatorTask(value.task)
     validateCoordinatorPrompt(value.coordinatorTask)
@@ -168,20 +179,29 @@ export class Workflows {
     const artifactRoot = value.artifactLocation === 'workspace' ? workspace.path : undefined
     requireThat(typeof value.artifact === 'string' && isAbsolute(value.artifact) && !value.artifact.includes('\0') &&
       (!this.artifacts.analysisPath || value.artifact === this.artifacts.analysisPath(id, artifactRoot)), 'invalid_workflow')
-    const coordinator = await this.checkPlan(value.coordinator, workspace, 'coordinator')
+    const w = value as unknown as Workflow
+    const intent = w.dispatchIntent
+    requireThat(intent === undefined || record(intent) && savedId(intent.planId) &&
+      (intent.charged === undefined || intent.charged === true) && Object.keys(intent).length === (intent.charged ? 2 : 1), 'invalid_workflow')
+    const canRollBack = (plan: Plan) => !dispatchBlocked && intent?.planId === plan.id &&
+      (plan.state === 'shadow' || plan.state === 'cancelled')
+    let resolvedIntent = false, refund = false
+    const { plan: coordinator, current: savedCoordinator } = await this.checkPlan(value.coordinator, workspace, 'coordinator')
     requireThat(coordinator.taskHash === digest(value.coordinatorTask) && value.coordinatorTask.endsWith(
       'Output file (write only this plan artifact): ' + JSON.stringify(value.artifact) + '\nTask data: ' + JSON.stringify(value.task)), 'invalid_workflow')
     const bound = value.coordinatorTask.includes('Schema: {"version":1,"coordinatorPlanId":')
     requireThat(bound ? coordinator.purpose === 'coordinator' && value.analysisBinding === coordinator.id && value.coordinatorTask.includes(
       'Schema: {"version":1,"coordinatorPlanId":' + JSON.stringify(coordinator.id) + ',') : value.analysisBinding === undefined, 'invalid_workflow')
     const analysis = value.analysis === null ? null : validateAnalysis(value.analysis)
-    const w = value as unknown as Workflow
+    const runs = { ...w.runs }
     const steps = value.approvedHash === null ? [] : analysis?.steps
     requireThat(steps && (value.approvedHash === null || analysis && value.approvedHash === digest(analysis) &&
       analysis.questions.length === 0 && analysis.sources.every(s => s.status === 'read') &&
       referencesCovered(value.task, analysis)), 'invalid_workflow')
     requireThat(fields(value.runs, steps.map(s => s.id)), 'invalid_workflow')
     const planIds = new Set([coordinator.id])
+    const uncertainCoordinator = uncertainDispatch(coordinator.state)
+    let intentMatches = uncertainCoordinator && intent?.planId === coordinator.id && !intent.charged
     for (const step of steps) {
       const run = w.runs[step.id]
       requireThat(record(run) && ['waiting', 'planned', 'dispatch_pending', 'submitted', 'dispatch_unknown', 'dispatch_failed', 'completed'].includes(run.state), 'invalid_workflow')
@@ -193,7 +213,8 @@ export class Workflows {
         continue
       }
       requireThat(step.dependsOn.every(d => w.runs[d]?.state === 'completed'), 'invalid_workflow')
-      const plan = await this.checkPlan(run.plan, workspace, 'workflow', ['dispatch_pending', 'dispatch_unknown'].includes(run.state))
+      const uncertain = uncertainDispatch(run.state)
+      const { plan, current } = await this.checkPlan(run.plan, workspace, 'workflow', uncertain)
       requireThat(!planIds.has(plan.id) && step.allowedAgents.includes(plan.profile.agent), 'invalid_workflow')
       planIds.add(plan.id)
       const allowedStates = { planned: ['shadow', 'cancelled'], submitted: ['submitted'], completed: ['submitted'],
@@ -211,6 +232,19 @@ export class Workflows {
         requireThat(fields(run.outcome, ['status', 'summary', 'checks', 'questions', ...(version >= 2 ? ['findings'] : []), ...(version === 3 ? ['repair'] : [])]), 'invalid_step_result')
         validateStepResult({ ...run.outcome, version, workflowId: id, stepId: step.id, planId: plan.id, token: run.result.token }, id, step.id, run)
       }
+      const ownsIntent = uncertain && intent?.planId === plan.id
+      intentMatches ||= ownsIntent
+      if (!w.cancelled && uncertain) {
+        if (confirmedDispatch(current)) {
+          runs[step.id] = { ...run, state: current.state, plan: current }
+          resolvedIntent ||= ownsIntent
+        } else if (canRollBack(current)) {
+          const { startedAt: _, ...rest } = run
+          runs[step.id] = { ...rest, state: 'planned', plan: current }
+          resolvedIntent = true
+          refund = intent?.charged === true
+        }
+      }
     }
     // Bound workflows use the current prompt format. Older stored prompts can predate it.
     if (bound) for (const step of steps) {
@@ -218,6 +252,7 @@ export class Workflows {
       if (plan) requireThat(plan.purpose === 'workflow' && plan.taskHash === digest(stepPrompt(step, w)), 'invalid_workflow')
     }
     requireThat(Object.values(w.runs).filter(r => ['submitted', 'dispatch_pending', 'dispatch_unknown'].includes(r.state)).length <= 1, 'invalid_workflow')
+    requireThat(intent === undefined || intentMatches && (!intent.charged || (w.automatic?.dispatches ?? 0) > 0), 'invalid_workflow')
     if (w.automatic !== undefined) {
       const a = w.automatic
       requireThat(record(a), 'invalid_automatic_state')
@@ -233,7 +268,18 @@ export class Workflows {
         (a.state !== 'running' || a.reason === null || a.reason === 'legacy_review') &&
         (a.state !== 'paused' || a.reason !== null), 'invalid_automatic_state')
     }
-    return w
+    // Reconcile the read view. A normal workflow action can persist it under the workflow queue.
+    let recoveredCoordinator = coordinator
+    if (!w.cancelled && uncertainCoordinator) {
+      if (confirmedDispatch(savedCoordinator)) recoveredCoordinator = savedCoordinator
+      else if (canRollBack(savedCoordinator)) recoveredCoordinator = { ...coordinator, state: 'shadow' }
+      if (recoveredCoordinator !== coordinator && intent?.planId === coordinator.id) resolvedIntent = true
+    }
+    const recovered = { ...w, coordinator: recoveredCoordinator, runs }
+    if (resolvedIntent) delete recovered.dispatchIntent
+    // Removing the intent and refunding its reservation are persisted in the same workflow write.
+    if (refund && recovered.automatic) recovered.automatic = { ...recovered.automatic, dispatches: recovered.automatic.dispatches - 1 }
+    return recovered
   }
   private async save(w: Workflow): Promise<Workflow> { await this.store.set('workflow:' + w.id, w); return w }
   async automatic(id: string, workspace: Workspace, automatic: AutomaticState): Promise<Workflow> {
@@ -289,32 +335,43 @@ export class Workflows {
       (profileId === undefined && typeof routingBrief === 'string'), 'invalid_coordinator_plan')
     if (routingBrief !== undefined) validateTask(routingBrief, ROUTING_BRIEF_BYTES)
     return this.serial(async () => {
+      requireThat(!await this.engine.dispatchBlocked(workspace), 'dispatch_blocked')
       const current = await this.current(workspace)
+      requireThat(!current || !hasUnconfirmedDispatch(current), 'dispatch_blocked')
       requireThat(!current || current.cancelled || (current.analysis && current.analysis.steps.every(s => current.runs[s.id]?.state === 'completed')), 'workflow_active')
       const id = randomUUID(), analysisBinding = randomUUID(), artifact = await this.artifacts.create(id, workspace.path)
       const coordinatorTask = coordinatorPrompt(task, artifact, analysisBinding, adaptive, [...new Set((await this.engine.config()).profiles.map(profile => profile.agent))])
       const coordinator = await this.engine.plan(coordinatorTask, 'auto', workspace, analysisBinding, undefined, { profileId, routingTask: routingBrief, coordinator: true })
       const w: Workflow = { id, workspace, task, artifact, coordinatorTask, coordinator, analysisBinding, artifactLocation: 'workspace', analysis: null, approvedHash: null, cancelled: false, runs: {} }
       await this.engine.workflowEvent(id, 'analysis_prepared'); await this.save(w)
-      await this.store.set('workflowCurrent:' + digest(workspace), id); return w
+      await this.store.set('workflowCurrent:' + workspaceDigest(workspace), id); return w
     })
   }
-  async launchCoordinator(id: string, workspace: Workspace, beforeDispatch?: () => void): Promise<Workflow> {
+  async launchCoordinator(id: string, workspace: Workspace, beforeDispatch?: () => void, attemptId?: string): Promise<Workflow> {
     return this.serial(async () => {
       const w = await this.get(id, workspace); requireThat(!w.cancelled && !w.analysis && w.coordinator.state === 'shadow', 'workflow_not_ready')
       requireThat(!w.automatic?.endToEnd || w.automatic.state !== 'running' || beforeDispatch, 'automatic_running')
       requireThat((await this.engine.config()).execution, 'execution_disabled')
       requireThat(w.coordinator.evidence.verified, 'profile_unverified')
-      // Consumed before dispatch; a lost response never permits a second coordinator.
+      requireThat(!await this.engine.dispatchBlocked(workspace), 'dispatch_blocked')
       beforeDispatch?.()
       const expected = { ...w.coordinator }, planId = expected.id
-      w.coordinator.state = 'dispatch_pending'; await this.save(w)
-      try { w.coordinator = await this.engine.launch(planId, w.coordinatorTask, workspace, beforeDispatch, expected) }
-      catch (error) {
-        const recorded = await this.store.get('plan:' + planId).catch(() => null)
-        if (record(recorded) && recorded.state === 'shadow') { w.coordinator.state = 'shadow'; await this.save(w); throw error }
-        w.coordinator.state = 'dispatch_unknown'
+      try {
+        w.coordinator = await this.engine.launch(planId, w.coordinatorTask, workspace, beforeDispatch, expected, {
+          saveIntent: () => {
+            w.coordinator.state = 'dispatch_pending'
+            w.dispatchIntent = { planId }
+            return this.save(w)
+          },
+        }, attemptId)
       }
+      catch (error) {
+        const current = await this.get(id, workspace)
+        if (current.coordinator.state === 'shadow') throw error
+        if (uncertainDispatch(current.coordinator.state)) current.coordinator.state = 'dispatch_unknown'
+        return this.save(current)
+      }
+      delete w.dispatchIntent
       return this.save(w)
     })
   }
@@ -411,7 +468,7 @@ export class Workflows {
     requireThat(!w.cancelled && w.analysis && w.approvedHash === digest(w.analysis), 'workflow_not_ready')
     const step = w.analysis.steps.find(s => s.id === stepId)
     requireThat(step && step.dependsOn.every(id => w.runs[id]?.state === 'completed'), 'dependencies_not_reviewed')
-    requireThat(!Object.values(w.runs).some(r => ['dispatch_pending', 'submitted', 'dispatch_unknown'].includes(r.state)), 'workflow_running')
+    requireThat(!hasUnconfirmedDispatch(w) && !Object.values(w.runs).some(r => r.state === 'submitted'), 'workflow_running')
     return step
   }
   async route(id: string, stepId: string, workspace: Workspace, automatic = false, signal?: AbortSignal): Promise<Workflow> {
@@ -419,6 +476,7 @@ export class Workflows {
       const w = await this.get(id, workspace), step = this.ready(w, stepId), run = w.runs[stepId]!
       requireThat(automatic || w.automatic?.state !== 'running', 'automatic_running')
       requireThat(['waiting', 'planned'].includes(run.state), 'step_consumed')
+      requireThat(!await this.engine.dispatchBlocked(workspace), 'dispatch_blocked')
       if (run.plan) await this.engine.cancel(run.plan.id)
       delete run.outcome
       const planId = randomUUID()
@@ -435,21 +493,44 @@ export class Workflows {
       run.state = 'planned'; await this.engine.workflowEvent(id, 'step_planned', stepId); return this.save(w)
     })
   }
-  async launch(id: string, stepId: string, workspace: Workspace, automatic = false, beforeDispatch?: () => void): Promise<Workflow> {
+  async launch(id: string, stepId: string, workspace: Workspace, automatic = false, beforeDispatch?: () => void, attemptId?: string): Promise<Workflow> {
     return this.serial(async () => {
       const w = await this.get(id, workspace), step = this.ready(w, stepId), run = w.runs[stepId]!
       requireThat(automatic || w.automatic?.state !== 'running', 'automatic_running')
       requireThat(run.state === 'planned' && run.plan && run.plan.evidence.verified, 'step_not_launchable')
       requireThat((await this.engine.config()).execution, 'execution_disabled')
+      requireThat(!await this.engine.dispatchBlocked(workspace), 'dispatch_blocked')
       beforeDispatch?.()
-      run.state = 'dispatch_pending'; run.startedAt = Date.now(); await this.save(w); await this.engine.workflowEvent(id, 'step_dispatch_pending', stepId)
-      try { run.plan = await this.engine.launch(run.plan.id, stepPrompt(step, w), workspace, beforeDispatch, run.plan); run.state = run.plan.state === 'submitted' ? 'submitted' : run.plan.state === 'dispatch_failed' ? 'dispatch_failed' : 'dispatch_unknown' }
-      catch (error) {
-        const recorded = await this.store.get('plan:' + run.plan.id).catch(() => null)
-        if (record(recorded) && ['shadow', 'cancelled'].includes(String(recorded.state))) { run.state = 'planned'; await this.save(w); throw error }
-        run.state = 'dispatch_unknown'
+      const planId = run.plan.id
+      try {
+        run.plan = await this.engine.launch(planId, stepPrompt(step, w), workspace, beforeDispatch, run.plan, {
+          step: { flowId: id, stepId },
+          saveIntent: () => {
+            const authorization = automatic ? w.automatic : undefined
+            if (authorization) {
+              requireThat(authorization.state === 'running' && authorization.dispatches < authorization.limit, 'dispatch_expired')
+              w.automatic = { ...authorization, reason: null, dispatches: authorization.dispatches + 1 }
+            }
+            run.state = 'dispatch_pending'
+            run.startedAt = Date.now()
+            w.dispatchIntent = { planId, ...(authorization ? { charged: true } : {}) }
+            return this.save(w)
+          },
+        }, attemptId)
       }
-      await this.engine.workflowEvent(id, run.state, stepId); return this.save(w)
+      catch (error) {
+        const current = await this.get(id, workspace), recovered = current.runs[stepId]!
+        if (recovered.state === 'planned') throw error
+        if (uncertainDispatch(recovered.state)) recovered.state = 'dispatch_unknown'
+        await this.save(current)
+        await this.engine.workflowEvent(id, recovered.state, stepId).catch(() => {})
+        return current
+      }
+      run.state = run.plan.state === 'submitted' ? 'submitted' : run.plan.state === 'dispatch_failed' ? 'dispatch_failed' : 'dispatch_unknown'
+      delete w.dispatchIntent
+      await this.save(w)
+      await this.engine.workflowEvent(id, run.state, stepId).catch(() => {})
+      return w
     })
   }
   async review(id: string, stepId: string, review: string, workspace: Workspace, automatic = false): Promise<Workflow> {
@@ -468,7 +549,11 @@ export class Workflows {
   }
   async cancel(id: string, workspace: Workspace): Promise<Workflow> {
     return this.serial(async () => {
-      const w = await this.get(id, workspace); w.cancelled = true
+      const w = await this.get(id, workspace)
+      requireThat(!hasUnconfirmedDispatch(w), 'dispatch_blocked')
+      requireThat((w.coordinator.state !== 'submitted' || w.analysis) &&
+        !Object.values(w.runs).some(run => run.state === 'submitted'), 'workflow_running')
+      w.cancelled = true
       await this.engine.cancel(w.coordinator.id)
       for (const run of Object.values(w.runs)) if (run.plan) await this.engine.cancel(run.plan.id)
       await this.engine.workflowEvent(id, 'workflow_cancelled'); return this.save(w)

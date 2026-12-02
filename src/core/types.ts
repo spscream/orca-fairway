@@ -36,7 +36,7 @@ export interface Plan {
   dispatch?: { kind: 'structured' | 'terminal'; handle: string; sessionId?: string; operationId?: string }
   observedModel: string | null; observedEffort: string | null
 }
-export interface Store { exclusive?<T>(action: () => Promise<T>): Promise<T>; get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> }
+export interface Store { exclusive?<T>(action: () => Promise<T>): Promise<T>; keys?(): Promise<string[]>; get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> }
 export interface Transport { (url: string, options: { body?: string; key?: string; signal: AbortSignal }): Promise<unknown> }
 export interface CommandResult { code: number; stdout: string }
 export interface Runtime {
