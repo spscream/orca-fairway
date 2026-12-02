@@ -4,8 +4,9 @@ import { record, requireThat, validateProfile } from './config.ts'
 import { validDispatch } from './launch-receipt.ts'
 import type { Plan } from './types.ts'
 
-export const savedId = (v: unknown): v is string => typeof v === 'string' &&
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)
+import { savedId } from './saved-id.ts'
+export { savedId } from './saved-id.ts'
+
 export const savedHash = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 export const unsigned = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const label = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 256 && !v.includes('\0')

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3
+
+- Fix the Fairway panel failing to load by keeping browser-frame dependencies separate from Node-only code.
+
 ## 0.10.2
 
 - Recognize current Orca worktree identities when launching from Fairway.
