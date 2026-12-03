@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "Рабочее пространство изменилось. Проверьте указанный проект и повторите действие.",
   "Run to result": "Выполнить до результата",
   "Preparing the plan automatically.": "План готовится автоматически.",
+  "Preparing the next step.": "Готовится следующий шаг.",
   "The automatic correction limit was reached.": "Достигнут предел автоматических исправлений.",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "Запуск разрешает работу координатора и до 8 шагов, включая до 2 циклов исправления. Подбор JEV и работа агентов оплачиваются отдельно.",
   "A saved workflow or plan record is missing.": "Запись процесса или плана отсутствует.",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "Подборы JEV без ограничений",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "Ограничения числа попыток и резерва JEV отключены. Учёт продолжается; расходы могут исчерпать баланс OpenRouter или лимит ключа.",
   "Unlimited": "Без ограничений",
-  "Settings changed. Continue to select profiles under the new settings.": "Настройки изменены. Продолжите, чтобы подобрать профили с новыми настройками."
+  "Settings changed. Continue to select profiles under the new settings.": "Настройки изменены. Продолжите, чтобы подобрать профили с новыми настройками.",
+  "Blocking step:": "Шаг, на котором остановилось выполнение:",
+  "Open this step’s executor chat in Orca and reply to its request.": "Откройте в Orca чат исполнителя этого шага и ответьте на его запрос.",
+  "Open the coordinator’s chat in Orca and reply to its request.": "Откройте в Orca чат координатора и ответьте на его запрос.",
+  "Check Orca for a request that needs your reply.": "Проверьте в Orca, есть ли запрос, на который нужно ответить.",
+  "Open this step, read the executor report, then use the step’s review controls.": "Откройте этот шаг, прочитайте отчёт исполнителя и воспользуйтесь полем проверки и кнопкой подтверждения.",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "Прочитайте результат в чате исполнителя в Orca, затем воспользуйтесь полем проверки и кнопкой подтверждения этого шага.",
+  "Check the workflow for a result awaiting review and use the available review controls.": "Проверьте, есть ли в плане результат, ожидающий проверки. Воспользуйтесь доступными средствами проверки.",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "Исход запуска неизвестен. Найдите в Orca сеанс этого шага. Не повторяйте запуск.",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "Исход запуска координатора неизвестен. Найдите его сеанс в Orca. Не повторяйте запуск.",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "Исход запуска неизвестен. Проверьте в Orca, есть ли уже запущенный сеанс. Не повторяйте запуск."
 } satisfies Record<Message, string>

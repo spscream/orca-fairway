@@ -1,6 +1,7 @@
 import { routingBudget } from './core/routing-budget.ts'
 import { COORDINATOR_TASK_BYTES, ROUTING_BRIEF_BYTES } from './core/limits.ts'
-import { automaticMessages, automaticPanel } from './automatic-panel.tsx'
+import { automaticGuidance } from './automatic-guidance.ts'
+import { automaticMessages, automaticPanel, BlockingGuidance } from './automatic-panel.tsx'
 import { t } from './ui-i18n.ts'
 import { atom, Badge, Button, Callout, Code, Collapsible, Spinner, Input, plugin, read, Row, Select, set, Stack, Text, Textarea } from 'orca'
 import { bytes, displayState, newRequestId, textLimitWarning } from './ui-presentation.ts'
@@ -42,6 +43,10 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
     ?? w?.analysis?.steps.find(step => w.runs[step.id]?.state !== 'completed')
   const preparingAutomatically = w?.automatic?.endToEnd && !w.approvedHash
   const automaticRunning = w?.automatic?.state === 'running'
+  const guidance = w ? automaticGuidance(w) : undefined
+  const reason = w?.automatic?.reason
+  const preparationMessage = reason === 'result_missing' || reason === 'result_invalid'
+    ? 'The analysis file is invalid or exceeds the limits.' : reason && automaticMessages[reason]
   const canPrepare = !waiting && !dispatchBlocked && !unresolved && !!s?.workspace && !!profile && !!read(task).trim() && bytes(read(task)) <= COORDINATOR_TASK_BYTES &&
     (!useJev || !!read(coordinatorBrief).trim() && bytes(read(coordinatorBrief)) <= ROUTING_BRIEF_BYTES)
   const prepare = (endToEnd?: true) => {
@@ -51,7 +56,15 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
     return perform(() => plugin.request('fairway.workflow.create', endToEnd ? { ...input, endToEnd } : input))
   }
   const currentState = currentStep ? w?.runs[currentStep.id]?.state : null
-  const nextAction: Message = w?.automatic?.state === 'running' && w.automatic.reason !== 'legacy_review' ? 'Waiting for the executor to finish and report checks.' : w?.automatic?.state === 'paused' ? 'Continue automatically' : !w?.approvedHash ? 'Run plan automatically' : currentState === 'submitted' ? 'Reviewed result:' : currentState === 'dispatch_unknown' || locked ? 'The dispatch outcome is unknown. Further dispatch and dependent steps are blocked. Inspect Orca.' : currentState === 'dispatch_pending' ? 'Dispatch in progress' : currentState === 'planned' ? (!s?.config.execution ? 'Enable execution in Settings.' : 'Launch subtask:') : 'Select agent:'
+  const nextAction: Message = automaticRunning
+    ? currentState === 'submitted' ? 'Waiting for the executor to finish and report checks.' : 'Preparing the next step.'
+    : w?.automatic?.state === 'paused' ? 'Continue automatically'
+    : !w?.approvedHash ? 'Run plan automatically'
+    : currentState === 'submitted' ? 'Reviewed result:'
+    : currentState === 'dispatch_unknown' || locked ? 'The dispatch outcome is unknown. Further dispatch and dependent steps are blocked. Inspect Orca.'
+    : currentState === 'dispatch_pending' ? 'Dispatch in progress'
+    : currentState === 'planned' ? (!s?.config.execution ? 'Enable execution in Settings.' : 'Launch subtask:')
+    : 'Select agent:'
   const finished = !!w?.analysis && w.analysis.steps.every(step => w.runs[step.id]?.state === 'completed')
   async function perform(fn: () => Promise<Workflow>): Promise<void> {
     if (read(pending)) return
@@ -117,11 +130,14 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
     </Stack> : null}
     {w && !w.cancelled ? <Stack gap="md">
       {read(validation) ? <Callout tone="warning" title={t('Analysis validation details')}><Text>{t('Ask the coordinator to correct the listed fields and rewrite the analysis file.')}</Text><Code block>{JSON.stringify(read(validation), null, 2)}</Code></Callout> : null}
-      {w.analysis && !preparingAutomatically ? <Callout title={finished ? t("Workflow completed") : currentStep?.title}><Text>{t("Accepted result:")} {w.analysis.steps.filter(step => w.runs[step.id]?.state === 'completed').length} / {w.analysis.steps.length}</Text><Text>{finished ? t("Workflow completed") : t(nextAction)}</Text></Callout> : null}
+      {w.analysis && !preparingAutomatically ? <Callout title={finished ? t("Workflow completed") : guidance ? undefined : currentStep?.title}>
+        <Text>{t("Accepted result:")} {w.analysis.steps.filter(step => w.runs[step.id]?.state === 'completed').length} / {w.analysis.steps.length}</Text>
+        {finished || !guidance ? <Text>{finished ? t("Workflow completed") : t(nextAction)}</Text> : null}
+      </Callout> : null}
       {preparingAutomatically ? <Stack gap="xs">
         <Text>{t(automaticRunning ? 'Preparing the plan automatically.' : 'Automatic execution is paused.')}</Text>
-        {w.automatic?.reason && w.automatic.reason !== 'paused' ? <Text tone="warning">
-          {t(w.automatic.reason === 'result_missing' || w.automatic.reason === 'result_invalid' ? 'The analysis file is invalid or exceeds the limits.' : automaticMessages[w.automatic.reason])}
+        {guidance ? <BlockingGuidance guidance={guidance} /> : preparationMessage && preparationMessage !== 'Automatic execution is paused.' ? <Text tone="warning">
+          {t(preparationMessage)}
         </Text> : null}
         {w.analysis?.questions.map((question, i) => <Text key={i} tone="warning">{t('Open question:')} {question}</Text>)}
         <Button disabled={waiting || (!automaticRunning && (dispatchBlocked || !s?.config.execution || ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(w.coordinator.state)))}
@@ -157,7 +173,7 @@ export function workflowPanel(s: Status | null, changed: (w: Workflow) => void, 
         {w.analysis.questions.length > 0 || w.analysis.sources.some(source => source.status !== 'read') ? <Text tone="warning">{t("Resolve open questions and unavailable sources with the coordinator first.")}</Text> : null}
         {w.analysis.questions.map((q, i) => <Text key={i} tone="warning">{t('Open question:')} {q}</Text>)}
         {w.analysis.steps.map(step => <Text key={step.id}>{step.title} · {t('Dependencies:')} {step.dependsOn.join(', ') || t('none')} · {t('Acceptance:')} {step.acceptance} · {t('Allowed agents:')} {step.allowedAgents.join(', ')}{step.reviewRequired ? ' · ' + t('Reviewed result:') : ''}</Text>)}
-      {automaticPanel(s, action, waiting || locked, openSettings)}
+      {automaticPanel(s, action, waiting || locked, guidance, openSettings)}
         {w.automatic?.state !== 'running' ? <Collapsible title={t("Manual controls")}><Button disabled={waiting || !!w.approvedHash || w.analysis.questions.length > 0 || w.analysis.sources.some(source => source.status !== 'read')} onPress={() => action('approve')}>{t("Approve analysis and workflow")}</Button></Collapsible> : null}
         {w.analysis.steps.map(step => {
           const reviewText = read(review)[w.id + ':' + step.id] ?? ''

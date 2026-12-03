@@ -68,3 +68,9 @@ export const DEFAULT_CONFIG: Config = {
     { id: 'deep', level: 'deep', agent: 'codex', model: 'gpt-6.2-astra', effort: 'high', description: 'Difficult architecture, distributed failures, protocol invariants and explicit tradeoffs.', operatorConfirmed: false }
   ]
 }
+
+export function withoutPi(config: Config): Config {
+  const profiles = config.profiles.filter(profile => profile.agent !== 'pi')
+  if (!profiles.length) return { ...config, profiles: DEFAULT_CONFIG.profiles, fallback: DEFAULT_CONFIG.fallback }
+  return { ...config, profiles, fallback: profiles.some(profile => profile.id === config.fallback) ? config.fallback : profiles[0]!.id }
+}

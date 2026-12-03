@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "工作区已更改。请确认显示的工作区后重试。",
   "Run to result": "运行至结果",
   "Preparing the plan automatically.": "正在自动准备计划。",
+  "Preparing the next step.": "正在准备下一步。",
   "The automatic correction limit was reached.": "已达到自动修正上限。",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "启动即授权协调器和最多 8 个步骤，其中最多 2 轮修正。JEV 和执行代理分别计费。",
   "A saved workflow or plan record is missing.": "缺少已保存的工作流或计划记录。",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "JEV 决策不限额",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "不限制 JEV 尝试次数或预留金额。仍记录使用量；费用可能耗尽 OpenRouter 余额或密钥限额。",
   "Unlimited": "无限制",
-  "Settings changed. Continue to select profiles under the new settings.": "设置已更改。继续以使用新设置选择配置。"
+  "Settings changed. Continue to select profiles under the new settings.": "设置已更改。继续以使用新设置选择配置。",
+  "Blocking step:": "阻塞步骤：",
+  "Open this step’s executor chat in Orca and reply to its request.": "在 Orca 中打开此步骤的执行者对话并回复其请求。",
+  "Open the coordinator’s chat in Orca and reply to its request.": "在 Orca 中打开协调者的对话并回复其请求。",
+  "Check Orca for a request that needs your reply.": "在 Orca 中查看是否有需要你回复的请求。",
+  "Open this step, read the executor report, then use the step’s review controls.": "打开此步骤，阅读执行者报告，然后使用该步骤的审核控件。",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "在 Orca 的执行者对话中查看结果，然后使用该步骤的审核控件。",
+  "Check the workflow for a result awaiting review and use the available review controls.": "查看工作流中是否有待审核的结果，并使用可用的审核控件。",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "启动结果未知。请在 Orca 中查找此步骤的会话。请勿重试启动。",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "协调者的启动结果未知。请在 Orca 中查找其会话。请勿重试启动。",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "启动结果未知。请在 Orca 中检查是否已有会话。请勿重试启动。"
 } satisfies Record<Message, string>

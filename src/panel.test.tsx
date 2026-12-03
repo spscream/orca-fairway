@@ -3,10 +3,28 @@ import * as panel from './panel.tsx'
 import { DEFAULT_CONFIG, validateConfig } from './core/config.ts'
 import type { Plan } from './core/types.ts'
 import type { Status } from './protocol.ts'
-import type { Workflow } from './core/workflow.ts'
+import type { AutomaticReason, Workflow } from './core/workflow.ts'
 import { locales, translate } from './core/i18n.ts'
 const example: Plan = { id: 'a'.repeat(36), profile: DEFAULT_CONFIG.profiles[0]!, reason: 'offline', confidence: null, createdAt: 1, expiresAt: 9999999999999, configHash: '', taskHash: '', workspaceHash: '', evidence: { verified: true, source: 'synthetic_metadata' }, costUsd: null, reservedMicrousd: 0, state: 'shadow', observedModel: null, observedEffort: null }
 function status(execution = false): Status { return { config: { ...DEFAULT_CONFIG, execution }, ledger: { calls: 0, reservedMicrousd: 0 }, keyPresent: false, workspace: { id: 'synthetic', path: '/synthetic-project', name: 'Synthetic project' }, lastPlan: null, dispatchBlocked: false, bridgePath: null, workflow: null, balance: null } }
+test('the isolated panel hides Pi controls and restores a usable tab from a Pi draft', async () => {
+  const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(), piAvailable: false }) } })
+  const view = await mount(panel, { host, persisted: { plugin: { tab: 'pi' }, workspace: { agentDraft: 'pi' } } })
+  try {
+    assert.equal(view.find({ label: /Pi Auto/, type: 'IconButton' }), null)
+    assert.equal(view.find({ label: 'Local Pi decision service' }), null)
+    const agent = view.find({ label: 'Agent', type: 'Select' })
+    assert.equal(agent?.props.value, 'codex')
+    assert.equal((agent?.props.options as { value: string }[]).some(option => option.value === 'pi'), false)
+    await view.press({ label: 'Settings', type: 'IconButton' })
+    const profile = view.find({ label: 'Profile agent', type: 'Select' })
+    assert.equal((profile?.props.options as { value: string }[]).some(option => option.value === 'pi'), false)
+    await view.toggle({ label: 'Profile templates', type: 'Collapsible' })
+    assert.equal(view.find({ text: 'Add template · pi-tools' }), null)
+    assert.ok(view.find({ label: 'Allow paid JEV requests', type: 'Switch' }))
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
 test('panel defaults to shadow and picking a profile never launches', async () => {
   let launches = 0
   const host = mockHost({ requests: { 'fairway.status': () => status(), 'fairway.plan': () => example, 'fairway.cancel': () => ({ cancelled: true }), 'fairway.launch': () => { launches++; return { ...example, state: 'submitted' } } } })
@@ -429,6 +447,173 @@ function auditedWorkflow(state: 'planned' | 'submitted' | 'dispatch_unknown' | '
       { id: 'two', title: 'Dependent step', instructions: 'Synthetic', context: '', acceptance: 'Checked', routingBrief: 'Synthetic brief', allowedAgents: ['codex'], dependsOn: ['one'] }
     ] }, runs: { one: { state, plan: { ...example, state: state === 'submitted' ? 'submitted' : state === 'dispatch_unknown' ? 'dispatch_unknown' : 'shadow' }, review: state === 'completed' ? 'Checked' : null }, two: { state: 'waiting', plan: null, review: null } } }
 }
+
+function withAutomaticReason(workflow: Workflow, reason: AutomaticReason): Workflow {
+  return { ...workflow, automatic: { state: reason === 'legacy_review' ? 'running' : 'paused',
+    reason, approvedHash: workflow.approvedHash, configHash: 'synthetic', expiresAt: Date.now() + 100000, dispatches: 1, limit: 2 } }
+}
+
+test('a blocked executor after an accepted report shows the current step and reply instruction in Russian', async () => {
+  const workflow = withAutomaticReason(auditedWorkflow('completed'), 'agent_blocked')
+  workflow.runs.one!.result = { path: '/synthetic/old-result.json', token: 'old' }
+  workflow.runs.one!.outcome = { status: 'blocked', summary: 'Synthetic old report', checks: [], questions: ['Synthetic old request'] }
+  workflow.runs.two = { state: 'submitted', plan: { ...example, state: 'submitted' }, review: null,
+    result: { path: '/synthetic/result.json', token: 'synthetic' } }
+  const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(true), workflow }) } })
+  const view = await mount(panel, { host, locale: 'ru-RU', persisted: { plugin: { tab: 'workflow' } } })
+  try {
+    assert.ok(view.find({ type: 'Text', text: 'Шаг, на котором остановилось выполнение: Dependent step (two)' }))
+    assert.equal(view.find({ type: 'Text', text: 'Шаг, на котором остановилось выполнение: First step (one)' }), null)
+    assert.ok(view.find({ type: 'Text', text: 'Откройте в Orca чат исполнителя этого шага и ответьте на его запрос.' }))
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+test('executor reply guidance is neutral after acceptance and generic with competing active candidates', async () => {
+  for (const state of ['completed', 'submitted'] as const) {
+    const workflow = withAutomaticReason(auditedWorkflow(state), 'agent_blocked')
+    workflow.runs.one!.result = { path: '/synthetic/result.json', token: 'synthetic' }
+    if (state === 'submitted') workflow.runs.two = { ...workflow.runs.one! }
+    const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(true), workflow }) } })
+    const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
+    try {
+      assert.equal(view.find({ type: 'Text', text: /^Blocking step:/ }), null)
+      assert.equal(view.find({ type: 'Text', text: 'The executor needs your input. Open its Orca chat.' }), null)
+      assert.equal(!!view.find({ type: 'Text', text: 'Check Orca for a request that needs your reply.' }), state === 'submitted')
+      if (state === 'completed') {
+        assert.ok(view.find({ type: 'Text', text: 'Automatic execution is paused.' }))
+        assert.ok(view.find({ type: 'Text', text: 'Continue automatically' }))
+        assert.equal(view.find({ type: 'Button', text: 'Continue automatically' })?.props.disabled, false)
+      }
+      assert.deepEqual(view.errors, [])
+    } finally { await view.unmount() }
+  }
+})
+
+test('an unobserved manual step or a blocked report without questions keeps the workflow summary', async () => {
+  for (const blockedReport of [false, true]) {
+    const workflow = withAutomaticReason(auditedWorkflow('completed'), 'agent_blocked')
+    workflow.runs.two = { state: 'submitted', plan: { ...example, state: 'submitted' }, review: null }
+    if (blockedReport) Object.assign(workflow.runs.two, {
+      result: { path: '/synthetic/result.json', token: 'synthetic' }, turnEnded: true,
+      outcome: { status: 'blocked', summary: 'Synthetic resource is unavailable.', checks: [], questions: [] },
+    })
+    const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(true), workflow }) } })
+    const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
+    try {
+      assert.ok(view.findAll({ type: 'Callout' }).some(callout => callout.props.title === 'Dependent step'))
+      assert.ok(view.find({ type: 'Text', text: 'Automatic execution is paused.' }))
+      assert.equal(view.find({ type: 'Text', text: /reply to its request|needs your reply/ }), null)
+      assert.deepEqual(view.errors, [])
+    } finally { await view.unmount() }
+  }
+})
+
+test('a report awaiting review identifies its step and uses the existing inspection and acceptance controls', async () => {
+  const workflow = withAutomaticReason(auditedWorkflow('submitted'), 'review_required')
+  workflow.analysis!.steps[0]!.reviewRequired = true
+  workflow.runs.one!.result = { path: '/synthetic/result.json', token: 'synthetic' }
+  const actions: string[] = []
+  const host = mockHost({ requests: {
+    'fairway.status': () => ({ ...status(true), workflow }),
+    'fairway.workflow.action': input => {
+      assert.equal(input.stepId, 'one')
+      if (input.action === 'review') assert.equal(input.review, 'Synthetic review')
+      actions.push(input.action)
+      return workflow
+    }
+  } })
+  const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
+  try {
+    assert.ok(view.find({ type: 'Text', text: 'Blocking step: First step (one)' }))
+    assert.ok(view.find({ type: 'Text', text: 'Open this step, read the executor report, then use the step’s review controls.' }))
+    assert.equal(view.find({ type: 'Button', text: 'Continue automatically' })?.props.disabled, true)
+    assert.deepEqual(actions, [])
+    await view.press({ text: 'Read executor report' })
+    await view.type({ label: 'Reviewed result: one' }, 'Synthetic review')
+    await view.press({ text: 'Accept result: one' })
+    assert.deepEqual(actions, ['inspectResult', 'review'])
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+test('legacy review points to the Orca result only until acceptance and then shows the next automatic step', async () => {
+  let workflow = withAutomaticReason(auditedWorkflow('submitted'), 'legacy_review')
+  const host = mockHost({ requests: {
+    'fairway.status': () => ({ ...status(true), workflow }),
+    'fairway.workflow.action': input => {
+      assert.equal(input.action, 'review')
+      assert.equal(input.stepId, 'one')
+      workflow = { ...workflow, runs: { ...workflow.runs, one: { ...workflow.runs.one!, state: 'completed', review: input.review! } } }
+      return workflow
+    },
+  } })
+  const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
+  try {
+    assert.ok(view.find({ type: 'Text', text: 'Blocking step: First step (one)' }))
+    assert.ok(view.find({ type: 'Text', text: 'Read the result in the executor’s Orca chat, then use the step’s review controls.' }))
+    assert.equal(view.find({ text: 'Read executor report' }), null)
+    await view.type({ label: 'Reviewed result: one' }, 'Synthetic review')
+    assert.equal(view.find({ text: 'Accept result: one' })?.props.disabled, false)
+    await view.press({ text: 'Accept result: one' })
+    assert.ok(view.find({ type: 'Text', text: 'Preparing the next step.' }))
+    assert.equal(view.find({ type: 'Text', text: /^Blocking step:/ }), null)
+    assert.equal(view.find({ type: 'Text', text: 'Check the workflow for a result awaiting review and use the available review controls.' }), null)
+    assert.equal(view.find({ type: 'Text', text: 'This step started manually. Accept its result once; the following steps will run automatically.' }), null)
+    assert.equal(view.find({ type: 'Text', text: 'Select agent:' }), null)
+    assert.equal(view.find({ type: 'Button', text: 'Accept result: one' }), null)
+
+    workflow.runs.two = { state: 'submitted', plan: { ...example, state: 'submitted' }, review: null,
+      result: { path: '/synthetic/result.json', token: 'synthetic' } }
+    await view.press({ text: 'Refresh status' })
+    assert.ok(view.find({ type: 'Text', text: 'Waiting for the executor to finish and report checks.' }))
+    assert.equal(view.find({ type: 'Text', text: 'Reviewed result:' }), null)
+    assert.equal(view.find({ type: 'Text', text: 'Check the workflow for a result awaiting review and use the available review controls.' }), null)
+    assert.equal(view.find({ type: 'Button', text: 'Accept result: two' }), null)
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+test('unknown dispatch keeps existing locks and only names a step when the target is unique', async () => {
+  for (const count of [1, 2, 0]) {
+    const workflow = withAutomaticReason(auditedWorkflow(count ? 'dispatch_unknown' : 'planned'), 'dispatch_unknown')
+    if (count === 2) workflow.runs.two = { ...workflow.runs.one! }
+    const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(true), workflow, dispatchBlocked: count === 0 }) } })
+    const view = await mount(panel, { host, locale: 'it-IT', persisted: { plugin: { tab: 'workflow' } } })
+    try {
+      assert.equal(!!view.find({ type: 'Text', text: /^Blocking step:/ }), count === 1)
+      assert.ok(view.find({ type: 'Text', text: count === 1
+        ? 'The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.'
+        : 'The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.' }))
+      assert.equal(view.find({ type: 'Text', text: 'Continue automatically' }), null)
+      assert.equal(view.find({ type: 'Button', text: 'Continue automatically' })?.props.disabled, true)
+      assert.equal(view.find({ type: 'Button', text: 'Launch subtask: one' })?.props.disabled, true)
+      assert.deepEqual(view.errors, [])
+    } finally { await view.unmount() }
+  }
+})
+
+test('automatic preparation only gives coordinator reply guidance with a submitted coordinator', async () => {
+  for (const state of ['submitted', 'shadow', 'dispatch_unknown'] as const) {
+    const reason = state === 'dispatch_unknown' ? 'dispatch_unknown' : 'agent_blocked'
+    const workflow = withAutomaticReason({ ...auditedWorkflow(), analysis: null, approvedHash: null, runs: {} }, reason)
+    workflow.automatic = { ...workflow.automatic!, endToEnd: true, repairs: 0, dispatches: 0, limit: 8 }
+    workflow.coordinator.state = state
+    const host = mockHost({ requests: { 'fairway.status': () => ({ ...status(true), workflow }) } })
+    const view = await mount(panel, { host, persisted: { plugin: { tab: 'workflow' } } })
+    try {
+      assert.equal(!!view.find({ type: 'Text', text: 'Open the coordinator’s chat in Orca and reply to its request.' }), state === 'submitted')
+      assert.equal(view.find({ type: 'Text', text: 'The executor needs your input. Open its Orca chat.' }), null)
+      assert.equal(view.find({ type: 'Text', text: /^Blocking step:/ }), null)
+      if (reason === 'dispatch_unknown') {
+        assert.ok(view.find({ type: 'Text', text: 'The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.' }))
+        assert.equal(view.find({ type: 'Button', text: 'Continue automatically' })?.props.disabled, true)
+      }
+      assert.deepEqual(view.errors, [])
+    } finally { await view.unmount() }
+  }
+})
+
 test('F06/F09/F11: review stays above instructions, persists by step, and accepting reveals the next step', async () => {
   let workflow = auditedWorkflow('submitted'), reviews = 0
   const host = mockHost({ requests: {

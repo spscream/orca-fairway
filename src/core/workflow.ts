@@ -543,7 +543,7 @@ export class Workflows {
         requireThat(w.automatic?.state === 'paused' && w.automatic.reason === 'review_required', 'step_not_reviewable')
       }
       run.review = review; run.state = 'completed'
-      if (!automatic && w.automatic?.state === 'paused' && ['checks_failed', 'review_required'].includes(w.automatic.reason ?? '')) w.automatic.reason = 'paused'
+      if (!automatic && w.automatic?.state === 'paused' && ['agent_blocked', 'checks_failed', 'review_required'].includes(w.automatic.reason ?? '')) w.automatic.reason = 'paused'
       await this.engine.workflowEvent(id, 'step_reviewed', stepId); return this.save(w)
     })
   }

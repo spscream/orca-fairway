@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "작업 공간이 변경되었습니다. 표시된 작업 공간을 확인한 후 다시 시도하세요.",
   "Run to result": "결과까지 실행",
   "Preparing the plan automatically.": "계획을 자동으로 준비하고 있습니다.",
+  "Preparing the next step.": "다음 단계를 준비하고 있습니다.",
   "The automatic correction limit was reached.": "자동 수정 한도에 도달했습니다.",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "실행을 시작하면 코디네이터 및 최대 8단계를 승인하며, 최대 2회의 수정 주기가 포함됩니다. JEV와 에이전트 사용료는 별도로 청구됩니다.",
   "A saved workflow or plan record is missing.": "저장된 워크플로 또는 계획 기록이 없습니다.",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "JEV 결정 무제한",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "JEV 시도 횟수와 예약 금액에 제한이 없습니다. 사용량 기록은 계속되며 비용으로 OpenRouter 잔액이나 키 한도가 소진될 수 있습니다.",
   "Unlimited": "무제한",
-  "Settings changed. Continue to select profiles under the new settings.": "설정이 변경되었습니다. 계속하면 새 설정으로 프로필을 선택합니다."
+  "Settings changed. Continue to select profiles under the new settings.": "설정이 변경되었습니다. 계속하면 새 설정으로 프로필을 선택합니다.",
+  "Blocking step:": "실행이 멈춘 단계:",
+  "Open this step’s executor chat in Orca and reply to its request.": "Orca에서 이 단계의 실행 에이전트 채팅을 열고 요청에 답하세요.",
+  "Open the coordinator’s chat in Orca and reply to its request.": "Orca에서 코디네이터 채팅을 열고 요청에 답하세요.",
+  "Check Orca for a request that needs your reply.": "Orca에서 답변이 필요한 요청이 있는지 확인하세요.",
+  "Open this step, read the executor report, then use the step’s review controls.": "이 단계를 열어 실행 에이전트의 보고서를 읽고 단계의 검토 기능을 사용하세요.",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "Orca의 실행 에이전트 채팅에서 결과를 읽고 단계의 검토 기능을 사용하세요.",
+  "Check the workflow for a result awaiting review and use the available review controls.": "워크플로에 검토 대기 중인 결과가 있는지 확인하고 사용 가능한 검토 기능을 사용하세요.",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "실행 요청의 결과를 알 수 없습니다. Orca에서 이 단계의 세션을 찾으세요. 실행 요청을 다시 보내지 마세요.",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "코디네이터 실행 요청의 결과를 알 수 없습니다. Orca에서 해당 세션을 찾으세요. 실행 요청을 다시 보내지 마세요.",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "실행 요청의 결과를 알 수 없습니다. Orca에 이미 세션이 있는지 확인하세요. 실행 요청을 다시 보내지 마세요."
 } satisfies Record<Message, string>

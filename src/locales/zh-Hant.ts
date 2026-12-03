@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "工作區已變更。請確認顯示的工作區後再試一次。",
   "Run to result": "執行至結果",
   "Preparing the plan automatically.": "正在自動準備計畫。",
+  "Preparing the next step.": "正在準備下一步。",
   "The automatic correction limit was reached.": "已達自動修正上限。",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "啟動即授權協調器及最多 8 個步驟，其中最多 2 輪修正。JEV 和執行代理分開計費。",
   "A saved workflow or plan record is missing.": "缺少已儲存的工作流程或計畫紀錄。",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "JEV 決策不限額",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "不限制 JEV 嘗試次數或預留金額。仍記錄使用量；費用可能耗盡 OpenRouter 餘額或金鑰限額。",
   "Unlimited": "無限制",
-  "Settings changed. Continue to select profiles under the new settings.": "設定已變更。繼續以使用新設定選擇設定檔。"
+  "Settings changed. Continue to select profiles under the new settings.": "設定已變更。繼續以使用新設定選擇設定檔。",
+  "Blocking step:": "阻塞步驟：",
+  "Open this step’s executor chat in Orca and reply to its request.": "在 Orca 中開啟此步驟的執行者對話並回覆其請求。",
+  "Open the coordinator’s chat in Orca and reply to its request.": "在 Orca 中開啟協調者的對話並回覆其請求。",
+  "Check Orca for a request that needs your reply.": "在 Orca 中查看是否有需要你回覆的請求。",
+  "Open this step, read the executor report, then use the step’s review controls.": "開啟此步驟，閱讀執行者報告，再使用該步驟的審查控制項。",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "在 Orca 的執行者對話中查看結果，再使用該步驟的審查控制項。",
+  "Check the workflow for a result awaiting review and use the available review controls.": "查看工作流程中是否有待審查的結果，並使用可用的審查控制項。",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "啟動結果未知。請在 Orca 中尋找此步驟的工作階段。請勿重試啟動。",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "協調者的啟動結果未知。請在 Orca 中尋找其工作階段。請勿重試啟動。",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "啟動結果未知。請在 Orca 中確認是否已有工作階段。請勿重試啟動。"
 } satisfies Record<Message, string>
