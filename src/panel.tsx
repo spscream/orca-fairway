@@ -5,7 +5,7 @@ import { atom, Badge, Button, Callout, Card, Code, Collapsible, Heading, IconBut
 import type { Agent, Config, Effort, Plan, Profile } from './core/types.ts'
 import { PROFILE_LEVELS } from './core/profile-level.ts'
 import { PROFILE_PRESETS } from './core/profile-presets.ts'
-import { DEFAULT_CONFIG, record } from './core/config.ts'
+import { DEFAULT_CONFIG, record, withoutPi } from './core/config.ts'
 import { diagnosticExport, diagnosticHistory, type DiagnosticEvent } from './core/diagnostics.ts'
 import { budgetFromText } from './core/preferences.ts'
 import type { Status, WorkspaceTarget } from './protocol.ts'
@@ -91,7 +91,11 @@ function apply(s: Status, reset = !read(dirty)): void {
     s.dispatchRollbacks?.some(proof => proof.planId === pending.planId && proof.attemptId === pending.attemptId)
   if (resolved || rolledBack)
     set(uncertain, null)
+  if (s.piAvailable === false && read(agent) === 'pi') set(agent, 'codex')
   if (reset) { set(draft, s.config); set(budget, String(s.config.budgetMicrousd / 1e6)); set(calls, String(s.config.maxCalls)); set(selectedProfile, 0); set(dirty, false) }
+  else if (s.piAvailable === false && read(draft).profiles.some(profile => profile.agent === 'pi')) {
+    set(draft, withoutPi(read(draft))); set(selectedProfile, 0)
+  }
 }
 function change(update: Partial<Config>): void { set(draft, { ...read(draft), ...update }); set(dirty, true) }
 function editProfile(update: Partial<Profile>): void {
@@ -235,10 +239,10 @@ function balanceText(value?: BalanceItem): string {
 async function bridge(enabled: boolean): Promise<void> {
   try { await plugin.request('fairway.bridge', { enabled }); await refresh() } catch (e) { showError(e) }
 }
-function settingsForm(ready: boolean) {
+function settingsForm(ready: boolean, options: typeof agentOptions) {
   const config = read(draft), profile = config.profiles[read(selectedProfile)] ?? config.profiles[0]!
   const efforts = profile.agent === 'pi' ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-  const templates = PROFILE_PRESETS.filter(template => !config.profiles.some(p => p.id === template.id))
+  const templates = PROFILE_PRESETS.filter(template => options.some(option => option.value === template.agent) && !config.profiles.some(p => p.id === template.id))
   return <Stack gap="md">
     <Card title={t("Allowed profiles")} description={t("Up to 24 profiles. Pair availability is verified separately before dispatch.")}>
       <Stack gap="sm">
@@ -267,7 +271,7 @@ function settingsForm(ready: boolean) {
     <Card title={t('Profile to edit') + ' · ' + (profile.id || t('No ID'))}>
       <Stack gap="sm">
         <Input label={t("Profile ID")} value={profile.id} maxLength={40} onChange={id => editProfile({ id })} />
-        <Select label={t("Profile agent")} value={profile.agent} options={agentOptions} onChange={v => editProfile({ agent: v as Agent, model: '', effort: v === 'cursor' || v === 'opencode' ? null : 'medium', operatorConfirmed: false })} />
+        <Select label={t("Profile agent")} value={profile.agent} options={options} onChange={v => editProfile({ agent: v as Agent, model: '', effort: v === 'cursor' || v === 'opencode' ? null : 'medium', operatorConfirmed: false })} />
         <Input label={t("Profile model")} value={profile.model} maxLength={120} placeholder={profile.agent === 'opencode' ? 'opencode-go/model' : profile.agent === 'pi' ? 'provider/model' : t("Exact ID from the agent catalog")} onChange={model => editProfile({ model, operatorConfirmed: false })} />
         {profile.agent === 'opencode' ? <Text muted>{t('OpenCode requires an exact opencode-go/model ID and uses the model’s default effort.')}</Text> : profile.agent === 'cursor' ? <Text muted>{t("Cursor effort is encoded in its native model ID. No separate effort flag is sent; auto is not allowed.")}</Text> : <Select label={t("Profile effort")} value={profile.effort ?? 'medium'} options={efforts.map(value => ({ value, label: value === 'none' ? t("none") : value }))} onChange={v => editProfile({ effort: v as Effort, operatorConfirmed: false })} />}
         <Select label={t("Profile level")} value={profile.level ?? 'unranked'} options={[{ value: 'unranked', label: t("Unranked") }, ...PROFILE_LEVELS.map(value => ({ value, label: value }))]} onChange={v => editProfile({ level: v === 'unranked' ? null : v as Profile['level'] })} />
@@ -304,7 +308,10 @@ function settingsForm(ready: boolean) {
 export default function Panel() {
   const s = read(state), p = read(plan), waiting = read(busy), errorMessage = read(error)
   const taskWarning = textLimitWarning(read(task), TASK_BYTES)
-  const section = read(tab), account = s?.balance?.account
+  const piAvailable = !!s && s.piAvailable !== false
+  const options = piAvailable ? agentOptions : agentOptions.filter(option => option.value !== 'pi')
+  const currentTab = read(tab), section = currentTab === 'pi' && !piAvailable ? 'task' : currentTab
+  const account = s?.balance?.account
   const compactBalance = account?.state === 'available' && account.remainingUsd !== null
     ? '$' + account.remainingUsd.toFixed(2) : '—'
   return <Stack gap="md">
@@ -322,13 +329,13 @@ export default function Panel() {
         { value: 'pi', label: 'Pi Auto', icon: 'bot' },
         { value: 'statistics', label: t('Statistics'), icon: 'bar-chart-3' },
         { value: 'history', label: t('Audit log'), icon: 'book' },
-      ] as const).map(({ value, label, icon }) => <IconButton
+      ] as const).filter(({ value }) => piAvailable || value !== 'pi').map(({ value, label, icon }) => <IconButton
         key={value} icon={icon}
         label={section === value ? label + ' · ' + t('Current section') : label} tooltip={label} size="sm" variant={section === value ? 'solid' : 'ghost'}
         onPress={() => { if (section === value) return; set(tab, value); if (value === 'history') void loadHistory() }}
       />)}
     </Row>
-      {read(tab) === 'workflow' ? workflowPanel(s, w => {
+      {section === 'workflow' ? workflowPanel(s, w => {
         set(error, ''); reconcileWorkflow(w)
         const current = read(state)
         if (current?.workspace?.id === w.workspace.id && current.workspace.path === w.workspace.path) set(state, { ...current, workflow: w })
@@ -337,14 +344,14 @@ export default function Panel() {
         showError(e)
         if (knownErrorCode(e, new Set(['workspace_target_changed', 'dispatch_blocked']))) void refresh()
       }, refresh, () => set(tab, 'settings')) : null}
-      {read(tab) === 'task' ?
+      {section === 'task' ?
         <Stack gap="md">
           {s ? <Callout tone="neutral" title={s?.config.live ? t("JEV enabled") : t("JEV disabled")}><Text>{s?.config.live ? t("JEV receives only the entered description and allowed profile cards.") : t("Uses the fallback profile. No paid requests.")}</Text></Callout> : null}
           {s && !s.workspace ? <Text tone="warning">{t("Open a local Orca workspace.")}</Text> : null}
           {s?.workspace ? <Text>{t('Target workspace')} · {s.workspace.name} · {s.workspace.path}</Text> : null}
           {s?.dispatchBlocked && p?.state !== 'dispatch_unknown' ? <Callout tone="warning" title={t("The dispatch outcome is unknown. Inspect Orca before starting anything again.")} /> : null}
           <Text muted size="xs">{t("Drafts are saved locally for this workspace. The key field is never saved.")}</Text>
-          <Select label={t("Agent")} disabled={read(launching)} value={read(agent)} options={[{ value: 'auto', label: t('Let JEV choose') }, ...agentOptions]} onChange={v => { void cancel(); set(agent, v as Agent | 'auto') }} />
+          <Select label={t("Agent")} disabled={read(launching)} value={read(agent)} options={[{ value: 'auto', label: t('Let JEV choose') }, ...options]} onChange={v => { void cancel(); set(agent, v as Agent | 'auto') }} />
           <Textarea label={t("Task description")} disabled={read(launching)} value={read(task)} rows={6} maxLength={TASK_BYTES} placeholder={t("A short task description without secrets or source code")} onChange={v => { void cancel(); set(task, v) }} />
           {taskWarning ? <Text tone="warning" size="sm">{t(taskWarning)}</Text> : null}
           <Row gap="sm" wrap><Button icon="branch" disabled={waiting || !!s?.dispatchBlocked || !!pendingDispatch(s?.workspace) || !read(task).trim() || bytes(read(task)) > TASK_BYTES || !s?.workspace} onPress={route}>{t("Select profile")}</Button><Button variant="ghost" disabled={read(launching) || (!waiting && (!p || p.state !== 'shadow'))} onPress={cancel}>{t("Cancel selection")}</Button></Row>
@@ -363,9 +370,9 @@ export default function Panel() {
           </Card> : null}
         </Stack>
        : null}
-      {read(tab) === 'settings' ?
+      {section === 'settings' ?
         <Stack gap="md">
-          {settingsForm(!!s)}
+          {settingsForm(!!s, options)}
           <Input label={t("OpenRouter key")} type="password" value={read(apiKey)} onChange={v => set(apiKey, v)} placeholder={s?.keyPresent ? t("Key saved in Orca") : t("Not set")} />
           <Row gap="sm" wrap><Button disabled={read(keyBusy) || !read(apiKey).trim()} onPress={() => keySave()}>{t("Save key")}</Button><Button variant="ghost" disabled={read(keyBusy) || !s?.keyPresent} onPress={() => keySave(true)}>{t("Delete key")}</Button></Row>
           {read(keyBusy) ? <Spinner label={t("Working")} /> : null}
@@ -374,7 +381,7 @@ export default function Panel() {
           <Button variant="ghost" disabled={waiting || read(saving)} onPress={() => { void cancel(); set(task, ''); set(apiKey, ''); clearWorkflowDrafts(); if (s) apply(s, true) }}>{t("Clear drafts")}</Button>
         </Stack>
        : null}
-      {read(tab) === 'pi' ?
+      {section === 'pi' ?
         <Stack gap="md">
           <Text>{t("The optional Pi extension requests decisions only. Pi retains model execution and authentication.")}</Text>
           <Switch label={t("Local Pi decision service")} checked={!!s?.bridgePath} onChange={v => { void bridge(v) }} />
@@ -382,7 +389,7 @@ export default function Panel() {
           <Text muted>{t("See docs/pi.md for setup and pair verification. This is not a generation proxy or a switch for the native Orca model list.")}</Text>
         </Stack>
        : null}
-      {read(tab) === 'history' ? <Stack gap="sm">
+      {section === 'history' ? <Stack gap="sm">
         <Text muted>{t("Last 20 events. Task text, keys, and API responses are never recorded here.")}</Text>
         {read(journalLoading) ? <Spinner label={t("Working")} /> :
           read(journalError) ? <Text tone="warning">{t("Unable to load events. Try again.")}</Text> :

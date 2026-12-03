@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "Çalışma alanı değişti. Gösterilen çalışma alanını doğrulayıp yeniden deneyin.",
   "Run to result": "Sonuca kadar çalıştır",
   "Preparing the plan automatically.": "Plan otomatik hazırlanıyor.",
+  "Preparing the next step.": "Sonraki adım hazırlanıyor.",
   "The automatic correction limit was reached.": "Otomatik düzeltme sınırına ulaşıldı.",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "Başlatma, koordinatöre ve en fazla 8 adıma, en fazla 2 düzeltme döngüsüyle izin verir. JEV ve ajan kullanımı ayrı ücretlendirilir.",
   "A saved workflow or plan record is missing.": "Kaydedilmiş bir iş akışı veya plan kaydı eksik.",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "Sınırsız JEV kararları",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "JEV deneme veya rezerv sınırı yoktur. Kullanım kaydı sürer; ücretler OpenRouter bakiyesini veya anahtar sınırını tüketebilir.",
   "Unlimited": "Sınırsız",
-  "Settings changed. Continue to select profiles under the new settings.": "Ayarlar değişti. Yeni ayarlarla profil seçmek için devam edin."
+  "Settings changed. Continue to select profiles under the new settings.": "Ayarlar değişti. Yeni ayarlarla profil seçmek için devam edin.",
+  "Blocking step:": "İlerlemeyi durduran adım:",
+  "Open this step’s executor chat in Orca and reply to its request.": "Orca’da bu adımı yürüten ajanın sohbetini açıp isteğini yanıtlayın.",
+  "Open the coordinator’s chat in Orca and reply to its request.": "Orca’da koordinatörün sohbetini açıp isteğini yanıtlayın.",
+  "Check Orca for a request that needs your reply.": "Orca’da yanıtınızı bekleyen bir istek olup olmadığını kontrol edin.",
+  "Open this step, read the executor report, then use the step’s review controls.": "Bu adımı açıp yürütücü raporunu okuyun, ardından adımın inceleme denetimlerini kullanın.",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "Sonucu yürütücünün Orca sohbetinde okuyun, ardından adımın inceleme denetimlerini kullanın.",
+  "Check the workflow for a result awaiting review and use the available review controls.": "İş akışında inceleme bekleyen bir sonuç olup olmadığını kontrol edip mevcut inceleme denetimlerini kullanın.",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "Başlatma sonucu bilinmiyor. Orca’da bu adıma ait oturumu arayın. Başlatmayı tekrarlamayın.",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "Koordinatörün başlatma sonucu bilinmiyor. Orca’da koordinatör oturumunu arayın. Başlatmayı tekrarlamayın.",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "Başlatma sonucu bilinmiyor. Orca’da mevcut bir oturum olup olmadığını kontrol edin. Başlatmayı tekrarlamayın."
 } satisfies Record<Message, string>

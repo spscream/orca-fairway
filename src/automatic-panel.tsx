@@ -5,10 +5,11 @@ import { t } from './ui-i18n.ts'
 import type { Message } from './core/i18n.ts'
 import type { Status, WorkflowAction } from './protocol.ts'
 import type { AutomaticReason } from './core/workflow.ts'
-export const automaticMessages: Record<AutomaticReason, Message> = {
+import type { AutomaticGuidance } from './automatic-guidance.ts'
+export const automaticMessages = {
   analysis_needs_input: 'Resolve open questions and unavailable sources with the coordinator first.',
   repair_limit: 'The automatic correction limit was reached.',
-  review_required: 'Review the currently dispatched subtask first.',
+  review_required: 'Automatic execution is paused.',
   prompt_too_large: 'The prepared executor prompt exceeds 65536 UTF-8 bytes.',
   budget_exhausted: 'The JEV allowance cannot cover the remaining steps. Increase the limits in Settings, then continue.',
   missing_key: 'Save an OpenRouter key in Settings.', routing_timeout: 'Request timed out',
@@ -20,12 +21,18 @@ export const automaticMessages: Record<AutomaticReason, Message> = {
   settings_changed: 'Settings changed. Continue to select profiles under the new settings.', expired: 'The automatic execution time or launch limit was reached.',
   execution_disabled: 'Execution is disabled in Fairway settings.', routing_failed: 'Automatic routing stopped. Check JEV, the budget, and the key.',
   unverified: 'The model and effort pair is unverified.', dispatch_unknown: 'The dispatch outcome is unknown. Further dispatch and dependent steps are blocked. Inspect Orca.',
-  agent_blocked: 'The executor needs your input. Open its Orca chat.', monitor_unavailable: 'Orca could not confirm the executor state. Automatic execution is paused.',
+  agent_blocked: 'Automatic execution is paused.', monitor_unavailable: 'Orca could not confirm the executor state. Automatic execution is paused.',
   result_missing: 'The executor report is missing or invalid.', result_invalid: 'The executor report is missing or invalid.',
-  checks_failed: 'The executor reported failed checks. Review the result before continuing.', legacy_review: 'This step started manually. Accept its result once; the following steps will run automatically.',
+  checks_failed: 'The executor reported failed checks. Review the result before continuing.', legacy_review: null,
   step_timeout: 'The automatic execution time or launch limit was reached.', operation_failed: 'The operation did not complete. Check the settings and Orca availability. Secrets and process output are hidden.'
+} as const satisfies Record<AutomaticReason, Message | null>
+export function BlockingGuidance({ guidance }: { guidance: AutomaticGuidance }) {
+  return <Stack gap="xs">
+    {guidance.step ? <Text tone="warning" weight="semibold">{`${t('Blocking step:')} ${guidance.step.title} (${guidance.step.id})`}</Text> : null}
+    <Text tone="warning">{t(guidance.message)}</Text>
+  </Stack>
 }
-export function automaticPanel(s: Status | null, action: (action: WorkflowAction) => unknown, waiting: boolean, openSettings?: () => void) {
+export function automaticPanel(s: Status | null, action: (action: WorkflowAction) => unknown, waiting: boolean, guidance: AutomaticGuidance | undefined, openSettings?: () => void) {
   const w = s?.workflow
   if (!w?.analysis || w.cancelled) return null
   const a = w.automatic, running = a?.state === 'running', complete = w.analysis.steps.every(step => w.runs[step.id]?.state === 'completed')
@@ -33,6 +40,7 @@ export function automaticPanel(s: Status | null, action: (action: WorkflowAction
   const budgetBlocked = !allowance.sufficient && !hasSubmitted, keyBlocked = !!s?.config.live && !s.keyPresent && !hasSubmitted
   const recordedCause = a?.reason === 'routing_failed' ? storedRoutingFailure(w) : a?.reason
   const cause = (recordedCause === 'budget_exhausted' && allowance.sufficient) || (recordedCause === 'checks_failed' && !hasSubmitted) ? 'paused' : recordedCause
+  const message = cause && automaticMessages[cause]
   const blocked = s?.dispatchBlocked || ['dispatch_pending', 'dispatch_unknown'].includes(w.coordinator.state) ||
     w.analysis.questions.length > 0 || w.analysis.sources.some(source => source.status !== 'read') || Object.values(w.runs).some(run => ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'].includes(run.state))
   const reportCheck = s?.reportCheck
@@ -56,7 +64,7 @@ export function automaticPanel(s: Status | null, action: (action: WorkflowAction
       {!running && budgetBlocked ? <Text tone="warning">{t(automaticMessages.budget_exhausted)}</Text> : null}
       {!running && keyBlocked && cause !== 'missing_key' ? <Text tone="warning">{t('Save an OpenRouter key in Settings.')}</Text> : null}
       {a?.failureStage ? <Code>{a.failureStage} / {a.reason} / {w.id}</Code> : null}
-      {cause && !reportCheck && !(budgetBlocked && cause === 'budget_exhausted') ? <Text tone="warning">{t(automaticMessages[cause])}</Text> : null}
+      {guidance ? <BlockingGuidance guidance={guidance} /> : message && !reportCheck && !(budgetBlocked && cause === 'budget_exhausted') ? <Text tone="warning">{t(message)}</Text> : null}
       {reportCheck ? <Stack gap="xs">
         {issue ? <>
           <Text tone="warning">{reportCheck.stepId} · {issue.path} · {t(reportRules[issue.rule])}

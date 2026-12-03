@@ -26,6 +26,41 @@ test('structured monitoring matches the exact local session, agent and workspace
   state = 'waiting'; assert.equal(await runtime.observe(plan, workspace), 'blocked')
   hostId = 'other'; assert.equal(await runtime.observe(plan, workspace), 'unknown')
 })
+test('structured monitoring resolves the exact stable Orca identity to the legacy worktree ID', async () => {
+  const identity = 'wt2:local:00000000-0000-4000-8000-000000000001'
+  const target = { ...workspace, id: 'identity:' + identity }
+  const treeId = 'repo-id::' + target.path
+  const place = { agent: 'codex', hostId: 'local', worktreeId: treeId, state: 'done' }
+  const tree = { id: treeId, repoId: 'repo-id', hostId: 'local', path: target.path, identity: { key: identity, executionHostId: 'local' } }
+  let resolved = tree, places = [place], sessionId = 'synthetic-session'
+  const runtime = new NativeRuntime({}, async (_file, args, options) => {
+    assert.equal(options.cwd, target.path)
+    if (args[0] === 'agent') {
+      assert.deepEqual(args, ['agent', 'show', 'orca_session_id:synthetic-session', '--environment', 'local', '--json'])
+      return { code: 0, stdout: JSON.stringify({ ok: true, result: { orcaSessionId: sessionId, places } }) }
+    }
+    assert.deepEqual(args, ['worktree', 'show', '--worktree', target.id, '--environment', 'local', '--json'])
+    return { code: 0, stdout: JSON.stringify({ ok: true, result: { worktree: resolved } }) }
+  })
+  assert.equal(await runtime.observe(plan, target), 'done')
+  places = [{ ...place, state: 'working' }]
+  assert.equal(await runtime.observe(plan, target), 'working')
+  places = [{ ...place, worktreeId: target.id }]
+  assert.equal(await runtime.observe(plan, target), 'done')
+  places = [{ ...place, worktreeId: target.id }, place]
+  assert.equal(await runtime.observe(plan, target), 'unknown')
+  places = [{ ...place, worktreeId: 'other-repo::' + target.path }]
+  assert.equal(await runtime.observe(plan, target), 'unknown')
+  places = [place]
+  resolved = { ...tree, identity: { ...tree.identity, key: 'wt2:local:other' } }
+  assert.equal(await runtime.observe(plan, target), 'unknown')
+  resolved = { ...tree, path: '/another-project' }
+  assert.equal(await runtime.observe(plan, target), 'unknown')
+  resolved = { ...tree, hostId: 'remote' }
+  assert.equal(await runtime.observe(plan, target), 'unknown')
+  resolved = tree; sessionId = 'another-session'
+  assert.equal(await runtime.observe(plan, target), 'unknown')
+})
 test('terminal monitoring accepts only a matching idle wait without a blocked reason', async () => {
   let blockedReason: string | null = null, satisfied = true
   const runtime = new NativeRuntime({}, async (_file, args) => {

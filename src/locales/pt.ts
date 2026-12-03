@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "O espaço de trabalho mudou. Confira o espaço exibido e tente novamente.",
   "Run to result": "Executar até o resultado",
   "Preparing the plan automatically.": "O plano está sendo preparado automaticamente.",
+  "Preparing the next step.": "Preparando a próxima etapa.",
   "The automatic correction limit was reached.": "O limite de correções automáticas foi atingido.",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "A execução autoriza o coordenador e até 8 etapas, com até 2 ciclos de correção. O JEV e os agentes são cobrados separadamente.",
   "A saved workflow or plan record is missing.": "Falta um registro do fluxo de trabalho ou do plano.",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "Decisões JEV sem limites",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "Sem limite de tentativas ou reserva do JEV. O uso continua sendo registrado; as cobranças podem esgotar o saldo do OpenRouter ou o limite da chave.",
   "Unlimited": "Sem limites",
-  "Settings changed. Continue to select profiles under the new settings.": "As configurações mudaram. Continue para selecionar perfis com as novas configurações."
+  "Settings changed. Continue to select profiles under the new settings.": "As configurações mudaram. Continue para selecionar perfis com as novas configurações.",
+  "Blocking step:": "Etapa bloqueante:",
+  "Open this step’s executor chat in Orca and reply to its request.": "Abra no Orca a conversa do agente que executa esta etapa e responda à solicitação.",
+  "Open the coordinator’s chat in Orca and reply to its request.": "Abra no Orca a conversa do coordenador e responda à solicitação.",
+  "Check Orca for a request that needs your reply.": "Verifique no Orca se há uma solicitação que aguarda sua resposta.",
+  "Open this step, read the executor report, then use the step’s review controls.": "Abra esta etapa, leia o relatório do executor e use os controles de revisão da etapa.",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "Leia o resultado na conversa do executor no Orca e use os controles de revisão da etapa.",
+  "Check the workflow for a result awaiting review and use the available review controls.": "Verifique se há um resultado aguardando revisão no fluxo de trabalho e use os controles disponíveis.",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "O resultado da inicialização é desconhecido. Procure no Orca a sessão desta etapa. Não repita a inicialização.",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "O resultado da inicialização do coordenador é desconhecido. Procure a sessão dele no Orca. Não repita a inicialização.",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "O resultado da inicialização é desconhecido. Verifique se já existe uma sessão no Orca. Não repita a inicialização."
 } satisfies Record<Message, string>

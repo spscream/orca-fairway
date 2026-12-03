@@ -20,6 +20,7 @@ export default {
   "The workspace changed. Confirm the displayed workspace and try again.": "ワークスペースが変更されました。表示されたワークスペースを確認してから、もう一度お試しください。",
   "Run to result": "結果まで実行",
   "Preparing the plan automatically.": "計画を自動で準備しています。",
+  "Preparing the next step.": "次のステップを準備しています。",
   "The automatic correction limit was reached.": "自動修正の上限に達しました。",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "実行を開始すると、コーディネーターと最大8ステップ（最大2回の修正サイクルを含む）が許可されます。JEVとエージェントの利用は別々に課金されます。",
   "A saved workflow or plan record is missing.": "保存されたワークフローまたはプランの記録がありません。",
@@ -269,5 +270,15 @@ export default {
   "Unlimited JEV decisions": "JEV の判断回数を無制限にする",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "JEV の試行回数と予約額に上限はありません。使用量の記録は継続し、OpenRouter の残高またはキー上限を使い切る可能性があります。",
   "Unlimited": "無制限",
-  "Settings changed. Continue to select profiles under the new settings.": "設定が変更されました。続行すると新しい設定でプロファイルを選択します。"
+  "Settings changed. Continue to select profiles under the new settings.": "設定が変更されました。続行すると新しい設定でプロファイルを選択します。",
+  "Blocking step:": "実行が止まっているステップ：",
+  "Open this step’s executor chat in Orca and reply to its request.": "Orca でこのステップの実行エージェントのチャットを開き、依頼に返信してください。",
+  "Open the coordinator’s chat in Orca and reply to its request.": "Orca でコーディネーターのチャットを開き、依頼に返信してください。",
+  "Check Orca for a request that needs your reply.": "Orca で返信が必要な依頼がないか確認してください。",
+  "Open this step, read the executor report, then use the step’s review controls.": "このステップを開いて実行エージェントのレポートを読み、ステップのレビュー機能を使ってください。",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "Orca の実行エージェントのチャットで結果を確認し、ステップのレビュー機能を使ってください。",
+  "Check the workflow for a result awaiting review and use the available review controls.": "ワークフローにレビュー待ちの結果がないか確認し、利用できるレビュー機能を使ってください。",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "起動結果は不明です。Orca でこのステップのセッションを探してください。再起動は試みないでください。",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "コーディネーターの起動結果は不明です。Orca でそのセッションを探してください。再起動は試みないでください。",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "起動結果は不明です。Orca にすでにセッションがあるか確認してください。再起動は試みないでください。"
 } satisfies Record<Message, string>

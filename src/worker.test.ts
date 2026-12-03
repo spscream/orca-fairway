@@ -1,9 +1,86 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { createWorker } from './worker.ts'
+import { createPackageWorker, createWorker, deactivate } from './worker.ts'
 import { DEFAULT_CONFIG } from './core/config.ts'
-import type { Runtime, Transport } from './core/types.ts'
+import { workspaceDigest } from './core/engine.ts'
+import type { Profile, Runtime, Transport } from './core/types.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+test('isolated package status and dispatch leave the standard accounting files untouched', async () => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'fairway-package-accounting-'))
+  const root = join(home, '.config', 'fairway-for-orca')
+  const standard = join(root, 'accounting'), isolated = join(root, 'accounting-local.fairway')
+  const target = { id: 'synthetic', path: join(home, 'project') }
+  const workspaceHash = workspaceDigest({ ...target, host: 'local' })
+  const journal = `dispatch-${workspaceHash}.json`
+  const ledger = { calls: 3, reservedMicrousd: 39324 }
+  const ledgerJson = JSON.stringify(ledger)
+  const host = () => mockHost({
+    storage: { nativeSettingsMigrated: true, ledger, diskLedgerInitialized: true },
+    settings: { execution: true, live: false },
+    results: {
+      'workspace.readContext': { workspaceId: target.id, branch: 'main', displayName: 'Synthetic', terminals: [] },
+      'workspace.list': { workspaces: [{ ...target, kind: 'folder', name: 'Synthetic', branch: null, hostId: null }], truncated: false },
+    },
+  })
+  let launches = 0
+  const runtime: Runtime = {
+    verify: async () => ({ verified: true, source: 'synthetic' }),
+    launch: async () => {
+      launches++
+      assert.deepEqual((await readdir(standard)).sort(), [journal, 'ledger.json'])
+      const dispatch = await readFile(join(isolated, journal), 'utf8')
+      assert.equal(JSON.parse(dispatch).phase, 'on_boundary')
+      assert.equal(await readFile(join(isolated, `dispatch-boundary-${workspaceHash}.json`), 'utf8'), dispatch)
+      return { code: 0, stdout: JSON.stringify({ ok: true, result: { outcome: { kind: 'structured', handle: 'orca_session_id:synthetic' }, prompt: { outcome: 'journaled' } } }) }
+    },
+  }
+  const mount = (mode: 'standard' | 'isolated', mock = host()) =>
+    mountWorker({ default: createPackageWorker(mode, runtime, home), deactivate }, { host: mock })
+  try {
+    await mkdir(standard, { recursive: true, mode: 0o700 })
+    await writeFile(join(standard, 'ledger.json'), ledgerJson)
+    await writeFile(join(standard, journal), 'true')
+    const worker = await mount('isolated')
+    try {
+      const first = await worker.request('fairway.status')
+      assert.deepEqual(first.ledger, { calls: 0, reservedMicrousd: 0 })
+      assert.equal(first.config.live, false)
+      assert.equal(first.dispatchBlocked, false)
+      assert.deepEqual((await readdir(isolated)).sort(), [journal, 'ledger.lock.guard'])
+      assert.deepEqual((await readdir(standard)).sort(), [journal, 'ledger.json'])
+      const task = 'Synthetic task', id = randomUUID()
+      const plan = await worker.request('fairway.plan', { target, id, task, agent: 'codex' })
+      assert.equal(plan.reason, 'offline')
+      const dispatched = await worker.request('fairway.launch', { target, id, task })
+      assert.equal(dispatched.state, 'submitted')
+      assert.equal(launches, 1)
+      assert.deepEqual((await readdir(isolated)).sort(), [journal, 'ledger.lock.guard'])
+      assert.deepEqual((await readdir(standard)).sort(), [journal, 'ledger.json'])
+      assert.equal(await readFile(join(standard, 'ledger.json'), 'utf8'), ledgerJson)
+      assert.equal(await readFile(join(standard, journal), 'utf8'), 'true')
+    } finally { await worker.deactivate() }
+
+    const publicWorker = await mount('standard')
+    try {
+      const status = await publicWorker.request('fairway.status')
+      assert.deepEqual({ ...status.ledger }, ledger)
+      assert.equal(status.dispatchBlocked, true)
+      assert.deepEqual((await readdir(standard)).sort(), [journal, 'ledger.json', 'ledger.lock.guard'])
+    } finally { await publicWorker.deactivate() }
+
+    await rm(isolated, { recursive: true })
+    await symlink(standard, isolated, 'dir')
+    const noWorkspace = mockHost({ results: { 'workspace.readContext': null } })
+    const refused = await mount('isolated', noWorkspace)
+    try { await assert.rejects(refused.request('fairway.status'), /ledger_path_refused/) }
+    finally { await refused.deactivate() }
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
 test('worker status never starts a CLI or network operation', async () => {
   let launches = 0, verifications = 0
   const runtime: Runtime = { verify: async () => { verifications++; return { verified: true, source: 'synthetic' } }, launch: async () => { launches++; return { code: 0, stdout: '' } } }
@@ -13,6 +90,60 @@ test('worker status never starts a CLI or network operation', async () => {
   assert.equal(status.config.execution, false); assert.equal(status.config.live, false)
   assert.equal(launches, 0); assert.equal(verifications, 0)
   assert.deepEqual(worker.logs, []); assert.deepEqual(worker.refusals, []); await worker.deactivate()
+})
+
+test('the isolated worker refuses Pi while the ordinary worker keeps its bridge and profiles', async () => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'fairway-pi-isolation-'))
+  const connection = join(home, 'connection.json')
+  const target = { id: 'synthetic', path: join(home, 'project') }
+  const pi: Profile = { id: 'synthetic-pi', agent: 'pi', model: 'synthetic/model', effort: 'low', description: 'Synthetic Pi profile', operatorConfirmed: true }
+  const config = { ...DEFAULT_CONFIG, profiles: [...DEFAULT_CONFIG.profiles, pi].map(profile => ({ ...profile })), fallback: pi.id }
+  const host = () => mockHost({ storage: { config, nativeSettingsMigrated: true }, results: {
+    'workspace.readContext': { workspaceId: target.id, branch: 'main', displayName: 'Synthetic', terminals: [] },
+    'workspace.list': { workspaces: [{ ...target, kind: 'folder', name: 'Synthetic', branch: null, hostId: null }], truncated: false },
+  } })
+  const verified: string[] = []
+  const runtime: Runtime = {
+    verify: async profile => { verified.push(profile.agent); return { verified: true, source: 'synthetic' } },
+    launch: async () => assert.fail('unexpected dispatch'),
+  }
+  let opened = 0, closed = 0
+  const openBridge = async () => { opened++; return { path: connection, close: async () => { closed++ } } }
+  const mount = (isolated: boolean) => mountWorker({ default: createWorker(runtime, undefined, undefined, undefined,
+    join(home, isolated ? 'isolated' : 'standard'), { isolated, openBridge }), deactivate }, { host: host() })
+  const plan = { target, id: randomUUID(), task: 'Synthetic task', agent: 'pi' as const }
+  try {
+    await writeFile(connection, 'synthetic ordinary connection')
+    const isolated = await mount(true)
+    try {
+      const status = await isolated.request('fairway.status')
+      assert.equal(status.piAvailable, false)
+      assert.equal(status.bridgePath, null)
+      assert.equal(status.config.live, config.live)
+      assert.equal(status.config.budgetMicrousd, config.budgetMicrousd)
+      assert.ok(status.config.profiles.every(profile => profile.agent !== 'pi'))
+      assert.notEqual(status.config.fallback, pi.id)
+      for (const enabled of [true, false]) await assert.rejects(isolated.request('fairway.bridge', { enabled }), /bridge_unavailable/)
+      await assert.rejects(isolated.request('fairway.plan', plan), /invalid_agent/)
+      await assert.rejects(isolated.request('fairway.config', { config: JSON.stringify(config) }), /invalid_config/)
+      await assert.rejects(isolated.request('fairway.workflow.create', { target, task: plan.task, profileId: pi.id }), /invalid_profile/)
+      assert.equal((await isolated.request('fairway.plan', { ...plan, agent: 'auto' })).profile.agent, 'codex')
+    } finally { await isolated.deactivate() }
+    assert.deepEqual({ opened, closed, verified }, { opened: 0, closed: 0, verified: ['codex'] })
+    assert.equal(await readFile(connection, 'utf8'), 'synthetic ordinary connection')
+
+    const standard = await mount(false)
+    try {
+      assert.equal((await standard.request('fairway.bridge', { enabled: true })).path, connection)
+      const status = await standard.request('fairway.status')
+      assert.equal(status.piAvailable, undefined)
+      assert.equal(status.bridgePath, connection)
+      assert.equal(status.config.fallback, pi.id)
+      assert.equal((await standard.request('fairway.plan', plan)).profile.agent, 'pi')
+      assert.equal((await standard.request('fairway.bridge', { enabled: false })).path, null)
+    } finally { await standard.deactivate() }
+    assert.deepEqual({ opened, closed, verified }, { opened: 1, closed: 1, verified: ['codex', 'pi'] })
+  } finally { await rm(home, { recursive: true, force: true }) }
 })
 test('diagnostic history survives worker restart, repairs a damaged entry and stays bounded', async () => {
   const runtime: Runtime = { verify: async () => ({ verified: true, source: 'synthetic' }), launch: async () => { throw new Error('must not launch') } }

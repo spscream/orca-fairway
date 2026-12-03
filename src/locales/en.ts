@@ -19,6 +19,7 @@ export const en = {
   "The workspace changed. Confirm the displayed workspace and try again.": "The workspace changed. Confirm the displayed workspace and try again.",
   "Run to result": "Run to result",
   "Preparing the plan automatically.": "Preparing the plan automatically.",
+  "Preparing the next step.": "Preparing the next step.",
   "The automatic correction limit was reached.": "The automatic correction limit was reached.",
   "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.": "Run to result authorizes the coordinator and up to 8 steps, with up to 2 correction cycles. JEV and agent usage are billed separately.",
   "A saved workflow or plan record is missing.": "A saved workflow or plan record is missing.",
@@ -268,6 +269,16 @@ export const en = {
   "Unlimited JEV decisions": "Unlimited JEV decisions",
   "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.": "No JEV attempt or reserve cap. Usage accounting continues; charges can exhaust the OpenRouter balance or key limit.",
   "Unlimited": "Unlimited",
-  "Settings changed. Continue to select profiles under the new settings.": "Settings changed. Continue to select profiles under the new settings."
+  "Settings changed. Continue to select profiles under the new settings.": "Settings changed. Continue to select profiles under the new settings.",
+  "Blocking step:": "Blocking step:",
+  "Open this step’s executor chat in Orca and reply to its request.": "Open this step’s executor chat in Orca and reply to its request.",
+  "Open the coordinator’s chat in Orca and reply to its request.": "Open the coordinator’s chat in Orca and reply to its request.",
+  "Check Orca for a request that needs your reply.": "Check Orca for a request that needs your reply.",
+  "Open this step, read the executor report, then use the step’s review controls.": "Open this step, read the executor report, then use the step’s review controls.",
+  "Read the result in the executor’s Orca chat, then use the step’s review controls.": "Read the result in the executor’s Orca chat, then use the step’s review controls.",
+  "Check the workflow for a result awaiting review and use the available review controls.": "Check the workflow for a result awaiting review and use the available review controls.",
+  "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.": "The dispatch outcome is unknown. Look for this step’s session in Orca. Do not retry the dispatch.",
+  "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.": "The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.",
+  "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.": "The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch."
 } as const
 export type Message = keyof typeof en

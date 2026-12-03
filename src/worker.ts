@@ -7,7 +7,7 @@ import { withDiskLedger } from './core/ledger-store.ts'
 import { diagnosticExport } from './core/diagnostics.ts'
 import { Engine, workspaceDigest } from './core/engine.ts'
 import { NativeRuntime } from './core/runtime.ts'
-import { DEFAULT_CONFIG, record, requireThat, RouterError, validateConfig } from './core/config.ts'
+import { DEFAULT_CONFIG, record, requireThat, RouterError, validateConfig, withoutPi } from './core/config.ts'
 import { preferences, withPreferences } from './core/preferences.ts'
 import { startBridge } from './core/bridge.ts'
 import { Workflows, type Artifacts } from './core/workflow.ts'
@@ -19,7 +19,21 @@ import type { Runtime, Store, Workspace, Transport } from './core/types.ts'
 import type { Status, WorkspaceTarget } from './protocol.ts'
 let stop: (() => Promise<void>) | null = null
 export async function deactivate(): Promise<void> { await stop?.(); stop = null }
-export function createWorker(runtime: Runtime = new NativeRuntime(), transport?: Transport, artifacts: Artifacts = new PrivateArtifacts(join(homedir(), '.config', 'fairway-for-orca', 'workflows')), balanceRequest?: BalanceTransport, ledgerDirectory?: string) {
+
+export function createWorker(runtime: Runtime = new NativeRuntime(), transport?: Transport, artifacts: Artifacts = new PrivateArtifacts(join(homedir(), '.config', 'fairway-for-orca', 'workflows')), balanceRequest?: BalanceTransport, ledgerDirectory?: string, { isolated = false, openBridge = startBridge } = {}) {
+  const availableRuntime: Runtime = isolated ? {
+    async verify(profile, workspace) {
+      requireThat(profile.agent !== 'pi', 'invalid_agent')
+      return runtime.verify(profile, workspace)
+    },
+    async launch(profile, task, workspace) {
+      requireThat(profile.agent !== 'pi', 'invalid_agent')
+      return runtime.launch(profile, task, workspace)
+    },
+    async observe(plan, workspace) {
+      return plan.profile.agent === 'pi' ? 'unknown' : (await runtime.observe?.(plan, workspace)) ?? 'unknown'
+    },
+  } : runtime
   return async function activate(orca: OrcaWorkerApi): Promise<void> {
     // Preserve 0.1.0 configuration when adopting Orca's native settings.
     if (!await orca.storage.get('nativeSettingsMigrated')) {
@@ -29,18 +43,20 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
     }
     const hostStore: Store = {
       keys: () => orca.storage.keys(),
-      get: async key => key === 'config'
-        ? withPreferences(validateConfig((await orca.storage.get(key)) ?? DEFAULT_CONFIG), await orca.settings.get())
-        : orca.storage.get(key),
+      get: async key => {
+        if (key !== 'config') return orca.storage.get(key)
+        const config = withPreferences(validateConfig((await orca.storage.get(key)) ?? DEFAULT_CONFIG), await orca.settings.get())
+        return isolated ? withoutPi(config) : config
+      },
       set: async (key, value) => {
         if (key === 'config') for (const [name, setting] of Object.entries(preferences(validateConfig(value)))) await orca.settings.set(name, setting)
         await orca.storage.set(key, value as JsonValue)
       }
     }
-    const store = ledgerDirectory ? withDiskLedger(hostStore, ledgerDirectory) : hostStore
-    const engine = new Engine(store, runtime, () => orca.secrets.get('openrouter'), transport)
+    const store = ledgerDirectory ? withDiskLedger(hostStore, ledgerDirectory, { isolated }) : hostStore
+    const engine = new Engine(store, availableRuntime, () => orca.secrets.get('openrouter'), transport)
     const workflows = new Workflows(store, engine, artifacts)
-    const automatic = new Automatic(store, workflows, engine, runtime)
+    const automatic = new Automatic(store, workflows, engine, availableRuntime)
     let recovered = false, recovery: Promise<void> | undefined
     const recoverAutomatic = async () => {
       if (recovered) return
@@ -103,7 +119,7 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
       const reportStep = workflow && !workflow.cancelled && auto?.state === 'paused' && ['result_invalid', 'result_missing'].includes(auto.reason ?? '')
         ? Object.keys(workflow.runs).find(id => workflow.runs[id]?.state === 'submitted' && workflow.runs[id]?.result) : undefined
       const reportCheck = workflow && reportStep ? { stepId: reportStep, issue: await workflows.reportIssue(workflow, reportStep) } : undefined
-      return { config, ledger: await engine.ledger(), keyPresent: !!await orca.secrets.get('openrouter'), workspace: w, ...taskStatus, bridgePath: bridge?.path ?? null, workflow, balance: balances.cached(), ...(reportCheck ? { reportCheck } : {}) }
+      return { config, ledger: await engine.ledger(), keyPresent: !!await orca.secrets.get('openrouter'), workspace: w, ...taskStatus, bridgePath: bridge?.path ?? null, ...(isolated ? { piAvailable: false } : {}), workflow, balance: balances.cached(), ...(reportCheck ? { reportCheck } : {}) }
     }
     // Errors expose only fixed codes, never exception strings, task text or child output.
     const safe = <T, R>(action: (input: T) => Promise<R>) => async (input: T): Promise<R> => {
@@ -121,6 +137,7 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
     orca.panels.handle('fairway.workflow.create', safe(async ({ target, task, profileId, routingBrief, endToEnd }) => {
       const w = await confirmWorkspace(target)
       requireThat(endToEnd === undefined || endToEnd === true, 'invalid_request')
+      if (isolated && profileId !== undefined) requireThat((await engine.config()).profiles.some(profile => profile.id === profileId), 'invalid_profile')
       if (endToEnd) await recoverAutomatic()
       return endToEnd ? automatic.startFromTask(task, profileId, w, routingBrief) : workflows.create(task, profileId, w, routingBrief)
     }))
@@ -146,7 +163,9 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
     }))
     orca.panels.handle('fairway.config', safe(async ({ config }) => {
       requireThat(typeof config === 'string' && Buffer.byteLength(config) <= 16_384, 'invalid_config')
-      await engine.saveConfig(parseJson(config)); await store.set('lastPlan', null); return status()
+      const next = parseJson(config)
+      requireThat(!isolated || validateConfig(next).profiles.every(profile => profile.agent !== 'pi'), 'invalid_config')
+      await engine.saveConfig(next); await store.set('lastPlan', null); return status()
     }))
     orca.panels.handle('fairway.key', safe(async ({ key }) => {
       requireThat(typeof key === 'string' && (key === '' || /^[\x21-\x7e]{16,4096}$/.test(key)), 'invalid_key')
@@ -157,6 +176,7 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
       return { present: !!key }
     }))
     orca.panels.handle('fairway.plan', safe(async ({ target, id, task, agent }) => {
+      requireThat(!isolated || agent !== 'pi', 'invalid_agent')
       const w = await confirmWorkspace(target)
       const plan = await engine.plan(task, agent, w, id); await store.set('lastPlan', plan); return plan
     }))
@@ -166,11 +186,12 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
       const plan = await engine.launch(id, task, w, undefined, undefined, undefined, attemptId); await store.set('lastPlan', plan); return plan
     }))
     orca.panels.handle('fairway.bridge', safe(({ enabled }) => {
+      requireThat(!isolated, 'bridge_unavailable')
       requireThat(typeof enabled === 'boolean', 'invalid_request')
       const change = bridgeChange.then(async () => {
         requireThat(!disposed, 'bridge_unavailable')
         if (!enabled) { await bridge?.close(); bridge = null; return { path: null } }
-        if (!bridge) bridge = await startBridge(join(homedir(), '.config', 'fairway-for-orca'), async (task, session, signal) => {
+        if (!bridge) bridge = await openBridge(join(homedir(), '.config', 'fairway-for-orca'), async (task, session, signal) => {
           const plan = await engine.plan(task, 'pi', { id: 'pi:' + session, path: '/', host: 'local' }, undefined, signal)
           requireThat(plan.evidence.verified && plan.state === 'shadow', 'profile_unverified')
           return { profile: { model: plan.profile.model, effort: plan.profile.effort }, reason: plan.reason }
@@ -186,4 +207,10 @@ export function createWorker(runtime: Runtime = new NativeRuntime(), transport?:
     })
   }
 }
-export default createWorker(undefined, undefined, undefined, undefined, join(homedir(), '.config', 'fairway-for-orca', 'accounting'))
+export function createPackageWorker(mode: 'standard' | 'isolated', runtime?: Runtime, home = homedir()) {
+  const isolated = mode === 'isolated'
+  const directory = join(home, '.config', 'fairway-for-orca', isolated ? 'accounting-local.fairway' : 'accounting')
+  return createWorker(runtime, undefined, undefined, undefined, directory, { isolated })
+}
+
+export default createPackageWorker('standard')

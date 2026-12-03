@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { automaticGuidance } from '../src/automatic-guidance.ts'
 import { Engine } from '../src/core/engine.ts'
 import { Automatic } from '../src/core/automatic.ts'
 import { DEFAULT_CONFIG, RouterError } from '../src/core/config.ts'
@@ -120,11 +121,120 @@ test('limits, missing reports and unknown monitoring never infer a successful re
     const w = (await f.automatic.tick())!; assert.equal(w.automatic?.state, 'paused'); assert.equal(f.launches, 1)
   }
 })
+test('blocked executor guidance requires a unique submitted step with a report contract', async () => {
+  const f = fixture(), id = await f.create()
+  await f.automatic.start(id, workspace)
+  await f.automatic.tick()
+  f.observed = 'blocked'; f.advance(16000)
+  const w = (await f.automatic.tick())!
+  assert.equal(w.automatic?.reason, 'agent_blocked')
+  assert.equal(automaticGuidance(w)?.step?.id, 'first')
+
+  const submitted = w.runs.first!
+  w.runs.second = { ...submitted }
+  assert.deepEqual(automaticGuidance(w), { message: 'Check Orca for a request that needs your reply.' })
+  delete w.runs.second
+  delete w.runs.first!.result
+  assert.equal(automaticGuidance(w), undefined)
+  w.runs.first = { state: 'planned', plan: submitted.plan, review: null }
+  assert.equal(automaticGuidance(w), undefined)
+})
+test('accepting a blocked report clears its guidance without hiding a later executor request', async () => {
+  const f = fixture(), id = await f.create()
+  await f.automatic.start(id, workspace)
+  await f.automatic.tick()
+  await f.report(id, 'first', { status: 'blocked', questions: ['Synthetic first request'] })
+  f.observed = 'done'
+  const blocked = (await f.automatic.tick())!
+  assert.equal(blocked.automatic?.reason, 'agent_blocked')
+  assert.equal(automaticGuidance(blocked)?.step?.id, 'first')
+
+  const accepted = await f.flows.review(id, 'first', 'Synthetic accepted report.', workspace)
+  assert.equal(accepted.automatic?.reason, 'paused')
+  assert.equal(accepted.runs.first?.outcome?.status, 'blocked')
+  assert.equal(automaticGuidance(accepted), undefined)
+
+  await f.automatic.start(id, workspace)
+  await f.automatic.tick()
+  f.observed = 'working'
+  f.advance(16000)
+  assert.equal(automaticGuidance((await f.automatic.tick())!), undefined)
+  f.observed = 'blocked'
+  const next = (await f.automatic.tick())!
+  assert.equal(next.automatic?.reason, 'agent_blocked')
+  assert.equal(automaticGuidance(next)?.step?.id, 'second')
+  assert.equal(f.launches, 2)
+})
+test('an unobserved manual launch does not inherit the previous executor request', async () => {
+  const f = fixture(), id = await f.create()
+  await f.automatic.start(id, workspace)
+  await f.automatic.tick()
+  await f.report(id, 'first', { status: 'blocked', questions: ['Synthetic first request'] })
+  f.observed = 'done'
+  const blocked = (await f.automatic.tick())!
+  assert.equal(automaticGuidance(blocked)?.step?.id, 'first')
+
+  await f.flows.review(id, 'first', 'Synthetic accepted report.', workspace)
+  await f.flows.route(id, 'second', workspace)
+  const launched = await f.flows.launch(id, 'second', workspace)
+  assert.equal(launched.runs.second?.state, 'submitted')
+  assert.equal(launched.runs.second?.result, undefined)
+  assert.equal(automaticGuidance(launched), undefined)
+})
+test('an ended executor with a blocked report and no questions does not request a reply', async () => {
+  const f = fixture(), id = await f.create()
+  await f.automatic.start(id, workspace)
+  await f.automatic.tick()
+  await f.report(id, 'first', { status: 'blocked', summary: 'Synthetic resource is unavailable.' })
+  f.observed = 'done'
+  const w = (await f.automatic.tick())!
+  assert.equal(w.automatic?.state, 'paused')
+  assert.equal(w.runs.first?.turnEnded, true)
+  assert.equal(w.runs.first?.outcome?.status, 'blocked')
+  assert.deepEqual(w.runs.first?.outcome?.questions, [])
+  assert.equal(automaticGuidance(w), undefined)
+})
+test('blocked coordinator guidance identifies its chat during automatic preparation', async () => {
+  const f = fixture()
+  await f.automatic.startFromTask('Synthetic task', f.config.fallback, workspace)
+  await f.automatic.tick()
+  f.observed = 'blocked'
+  const w = (await f.automatic.tick())!
+  assert.equal(w.automatic?.reason, 'agent_blocked')
+  assert.deepEqual(automaticGuidance(w), { message: 'Open the coordinator’s chat in Orca and reply to its request.' })
+})
+test('unknown dispatch guidance identifies one recorded target and falls back for competing or missing evidence', async () => {
+  const f = fixture(), id = await f.create()
+  const w = await f.automatic.start(id, workspace)
+  w.automatic = { ...w.automatic!, state: 'paused', reason: 'dispatch_unknown' }
+  const fallback = { message: 'The dispatch outcome is unknown. Check Orca for an existing session. Do not retry the dispatch.' }
+  assert.deepEqual(automaticGuidance(w), fallback)
+  for (const state of ['dispatch_pending', 'dispatch_unknown', 'dispatch_failed'] as const) {
+    w.runs.first = { ...w.runs.first!, state, plan: { ...w.coordinator, state: state === 'dispatch_pending' ? 'shadow' : state } }
+    assert.equal(automaticGuidance(w)?.step?.id, 'first')
+  }
+  w.runs.second = { ...w.runs.first! }
+  assert.deepEqual(automaticGuidance(w), fallback)
+  delete w.runs.second
+  w.coordinator.state = 'dispatch_unknown'
+  assert.deepEqual(automaticGuidance(w), fallback)
+  delete w.runs.first
+  assert.deepEqual(automaticGuidance(w), { message: 'The coordinator dispatch outcome is unknown. Look for its session in Orca. Do not retry the dispatch.' })
+})
 test('legacy submitted step receives one manual review before subsequent work is automated', async () => {
   const f = fixture(), id = await f.create(); await f.flows.approve(id, workspace); await f.flows.route(id, 'first', workspace); await f.flows.launch(id, 'first', workspace)
-  await f.automatic.start(id, workspace); assert.equal((await f.automatic.tick())?.automatic?.reason, 'legacy_review')
-  assert.equal(f.launches, 1); await f.flows.review(id, 'first', 'Synthetic manual review.', workspace)
-  await f.automatic.tick(); assert.equal(f.launches, 2)
+  await f.automatic.start(id, workspace)
+  const w = (await f.automatic.tick())!
+  assert.equal(w.automatic?.reason, 'legacy_review')
+  assert.equal(automaticGuidance(w)?.step?.id, 'first')
+  assert.equal(f.launches, 1)
+  const reviewed = await f.flows.review(id, 'first', 'Synthetic manual review.', workspace)
+  assert.equal(reviewed.automatic?.reason, 'legacy_review')
+  assert.equal(automaticGuidance(reviewed), undefined)
+  const launched = (await f.automatic.tick())!
+  assert.equal(launched.runs.second?.state, 'submitted')
+  assert.equal(automaticGuidance(launched), undefined)
+  assert.equal(f.launches, 2)
 })
 test('step reports require bounded exact identifiers, checks and text', async () => {
   const f = fixture(), id = await f.create(); await f.automatic.start(id, workspace); await f.automatic.tick()
@@ -368,8 +478,15 @@ test('an explicitly reviewable step requires confirmation after verified complet
   await assert.rejects(f.flows.review(id, 'first', 'Synthetic early review', workspace), /step_not_reviewable/)
   await f.automatic.start(id, workspace)
   f.observed = 'done'
-  assert.equal((await f.automatic.tick())?.automatic?.reason, 'review_required')
-  assert.equal((await f.flows.review(id, 'first', 'Synthetic independent evidence', workspace)).runs.first?.state, 'completed')
+  const reviewable = (await f.automatic.tick())!
+  assert.equal(reviewable.automatic?.reason, 'review_required')
+  assert.equal(automaticGuidance(reviewable)?.step?.id, 'first')
+  const ambiguous = structuredClone(reviewable)
+  ambiguous.runs.second = { ...ambiguous.runs.first! }
+  assert.deepEqual(automaticGuidance(ambiguous), { message: 'Check the workflow for a result awaiting review and use the available review controls.' })
+  const reviewed = await f.flows.review(id, 'first', 'Synthetic independent evidence', workspace)
+  assert.equal(reviewed.runs.first?.state, 'completed')
+  assert.equal(automaticGuidance({ ...reviewed, automatic: reviewable.automatic! }), undefined)
   assert.equal(f.launches, 1)
 })
 

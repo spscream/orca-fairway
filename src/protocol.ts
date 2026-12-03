@@ -5,7 +5,7 @@ import type { ResultIssue } from './core/results.ts'
 import type { DispatchAttempt } from './core/dispatch-journal.ts'
 export type WorkflowAction = 'startAutomatic' | 'pauseAutomatic' | 'refreshCoordinator' | 'launchCoordinator' | 'read' | 'approve' | 'route' | 'launch' | 'inspectResult' | 'review' | 'cancel'
 export interface WorkspaceTarget { id: string; path: string }
-export interface Status { config: Config; ledger: Ledger; keyPresent: boolean; workspace: (WorkspaceTarget & { name: string }) | null; lastPlan: Plan | null; dispatchBlocked: boolean; dispatchRollbacks?: DispatchAttempt[]; bridgePath: string | null; workflow: Workflow | null; balance: BalanceSnapshot | null; reportCheck?: { stepId: string; issue: ResultIssue | null } }
+export interface Status { config: Config; ledger: Ledger; keyPresent: boolean; workspace: (WorkspaceTarget & { name: string }) | null; lastPlan: Plan | null; dispatchBlocked: boolean; dispatchRollbacks?: DispatchAttempt[]; bridgePath: string | null; piAvailable?: false; workflow: Workflow | null; balance: BalanceSnapshot | null; reportCheck?: { stepId: string; issue: ResultIssue | null } }
 export {}
 declare module 'orca' {
   interface PluginRequests {

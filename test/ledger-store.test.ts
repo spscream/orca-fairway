@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, unlink, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_CONFIG } from '../src/core/config.ts'
@@ -11,6 +11,28 @@ import { Engine } from '../src/core/engine.ts'
 import { withDiskLedger } from '../src/core/ledger-store.ts'
 import { RESERVATION_MICROUSD } from '../src/core/limits.ts'
 import type { Runtime, Store, Transport } from '../src/core/types.ts'
+
+test('the isolated ledger refuses a linked ancestor before creating directories or writing state', async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'fairway-ledger-ancestor-'))
+  const standard = join(root, 'accounting'), alias = join(root, 'alias')
+  const ledger = '{"calls":2,"reservedMicrousd":26216}'
+  const host: Store = { get: async () => assert.fail('host fallback'), set: async () => assert.fail('host write') }
+  try {
+    await mkdir(standard, { mode: 0o700 })
+    await writeFile(join(standard, 'ledger.json'), ledger)
+    await symlink(standard, alias, 'dir')
+    const store = withDiskLedger(host, join(alias, 'missing-parent', 'accounting-local.fairway'), { isolated: true })
+    await assert.rejects(store.get('ledger'), /ledger_path_refused/)
+    await assert.rejects(store.exclusive!(async () => assert.fail('acquired a lock through a link')), /ledger_path_refused/)
+    await assert.rejects(store.set('ledger', { calls: 0, reservedMicrousd: 0 }), /ledger_path_refused/)
+    assert.deepEqual(await readdir(standard), ['ledger.json'])
+    assert.equal(await readFile(join(standard, 'ledger.json'), 'utf8'), ledger)
+
+    const clean = join(root, 'missing-parent', 'accounting-local.fairway')
+    assert.equal(await withDiskLedger(host, clean, { isolated: true }).get('ledger'), null)
+    assert.ok((await lstat(clean)).isDirectory())
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
 
 test('an old live or killed legacy owner requires explicit quiescent recovery', async () => {
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'fairway-legacy-lock-'))

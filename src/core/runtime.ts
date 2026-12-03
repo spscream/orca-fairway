@@ -137,8 +137,23 @@ export class NativeRuntime implements Runtime {
       const value = parseJson(response.stdout)
       if (!record(value) || value.ok !== true || !record(value.result) || value.result.orcaSessionId !== id || !Array.isArray(value.result.places)) return 'unknown'
       const selector = workspaceSelector(workspace)
+      let legacyWorktreeId: string | undefined
+      if (selector.startsWith('identity:')) {
+        // The plugin host supplies a stable identity, while agent show may still
+        // report the CLI worktree ID. Resolve the exact identity, never the name or path alone.
+        const response = await this.run(orcaExecutable(this.env), ['worktree', 'show', '--worktree', selector, '--environment', 'local', '--json'], options)
+        const resolved = parseJson(response.stdout)
+        if (response.code !== 0 || !record(resolved) || resolved.ok !== true || !record(resolved.result) || !record(resolved.result.worktree)) return 'unknown'
+        const tree = resolved.result.worktree
+        if (tree.hostId !== 'local' || tree.path !== workspace.path || !record(tree.identity) ||
+          tree.identity.executionHostId !== 'local' || tree.identity.key !== selector.slice('identity:'.length) ||
+          typeof tree.repoId !== 'string' || !tree.repoId || typeof tree.id !== 'string' ||
+          tree.id !== tree.repoId + '::' + workspace.path) return 'unknown'
+        legacyWorktreeId = tree.id
+      }
       const places = value.result.places.filter((p: unknown) => record(p) && p.agent === plan.profile.agent && p.hostId === 'local' &&
-        (p.worktreeId === workspace.id || (selector.startsWith('folder:') && (p.worktreeId === selector || p.worktreeId === selector.slice(7)))))
+        (p.worktreeId === workspace.id || (legacyWorktreeId !== undefined && p.worktreeId === legacyWorktreeId) ||
+          (selector.startsWith('folder:') && (p.worktreeId === selector || p.worktreeId === selector.slice(7)))))
       if (places.length !== 1 || !record(places[0])) return 'unknown'
       return places[0].state === 'done' ? 'done' : places[0].state === 'working' ? 'working' : ['blocked', 'waiting'].includes(String(places[0].state)) ? 'blocked' : 'unknown'
     } catch { return 'unknown' }
